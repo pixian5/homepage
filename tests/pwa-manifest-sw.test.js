@@ -51,7 +51,14 @@ describe("sw.js cache manifest & strategy", () => {
   it("precaches the app shell: html, css and all frontend modules", async () => {
     const code = await readFile(swUrl, "utf8");
     // 预缓存清单确实包含核心资源
-    for (const url of ["newtab.html", "styles.css", "manifest.webmanifest", "logo.png", "js/app.js"]) {
+    for (const url of [
+      "newtab.html",
+      "styles.css",
+      "manifest.webmanifest",
+      "logo.png",
+      "js/error-bootstrap.js",
+      "js/app.js",
+    ]) {
       assert.ok(code.includes(`"${url}"`), `预缓存缺 ${url}`);
     }
     // 预缓存清单与 firefox-modules.json 的 app 链路一致（app 与 background 共用模块都要离线可用）
@@ -131,7 +138,7 @@ describe("sw.js cache manifest & strategy", () => {
     await activateDone;
     assert.deepEqual(
       handlers.deletedCaches,
-      ["homepage-pwa-v0", "homepage-pwa-v1", "homepage-pwa-v2"],
+      ["homepage-pwa-v0", "homepage-pwa-v1", "homepage-pwa-v2", "homepage-pwa-v3"],
       "只清旧版本缓存，不碰无关缓存",
     );
 

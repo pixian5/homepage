@@ -36,8 +36,11 @@ export function exportSyncBundle(data, ctx) {
  * @param {{ deviceId: string }} ctx
  */
 export function importSyncBundle(localData, bundle, ctx) {
-  if (!bundle || typeof bundle !== "object") {
+  if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
     return { ok: false, reason: "invalid_bundle" };
+  }
+  if (bundle.schema === "homepage.sync.e2ee.v1" || bundle.encrypted === true) {
+    return { ok: false, reason: "encrypted_bundle_unsupported" };
   }
   let doc = null;
   if (bundle.schema === SYNC_BUNDLE_SCHEMA && bundle.payload) {
@@ -49,6 +52,12 @@ export function importSyncBundle(localData, bundle, ctx) {
     doc = bundle;
   } else {
     return { ok: false, reason: "unknown_schema" };
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return { ok: false, reason: "invalid_bundle" };
+  }
+  if (doc.schema === "homepage.sync.e2ee.v1" || doc.encrypted === true) {
+    return { ok: false, reason: "encrypted_bundle_unsupported" };
   }
   if (!doc.contentHash) {
     doc = { ...doc, contentHash: hashSyncDocument(doc) };

@@ -281,4 +281,46 @@ describe("import-export sync secret hygiene & bundle metadata", () => {
     assert.equal(parsed.payload.docId, "doc_shared_main");
     assert.equal(parsed.source.platform, "safari");
   });
+
+  it("preserves active sync identity and secrets when importing a bundle from another docId", async () => {
+    const local = defaultData();
+    local._syncMeta = { docId: "doc_local_primary", revision: 12, contentHash: "old_hash" };
+    local.settings.syncServerToken = "local-secret-token";
+    local.settings.syncE2eePassphrase = "local-passphrase";
+
+    const other = defaultData();
+    other.nodes.itm_other = {
+      id: "itm_other",
+      type: "item",
+      title: "Other",
+      url: "https://other.example/",
+      iconType: "auto",
+      updatedAt: 5000,
+    };
+    other.groups[0].nodes.push("itm_other");
+    const bundle = exportSyncBundle(other, { deviceId: "dev_other", docId: "doc_foreign_export" });
+    bundle.payload.settings = {
+      ...bundle.payload.settings,
+      syncServerToken: "spoofed-token",
+      syncE2eePassphrase: "spoofed-pass",
+    };
+
+    const ctx = setupImportExport({ data: local, syncDocId: "doc_local_primary" });
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async () => {},
+        readText: async () => JSON.stringify(bundle),
+      },
+    });
+    ctx.ie.bindButtons();
+    await ctx.$("btnSyncImportBundle").click();
+
+    assert.ok(ctx.getData().nodes.itm_other);
+    assert.equal(ctx.getData()._syncMeta.docId, "doc_local_primary");
+    assert.equal(ctx.getData()._syncMeta.revision, 12);
+    assert.equal(ctx.getData()._syncMeta.contentHash, "");
+    assert.equal(ctx.getData().settings.syncServerToken, "local-secret-token");
+    assert.equal(ctx.getData().settings.syncE2eePassphrase, "local-passphrase");
+  });
 });

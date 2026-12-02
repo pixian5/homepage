@@ -307,6 +307,8 @@ describe("drag-manager sidebar & group tabs", () => {
     manager.setDraggingGroupId("fld_2");
     btn.dispatch("drop");
     assert.deepEqual(calls.groupMoves, [{ groupId: "fld_2", index: 0 }], "移到目标分组 fld_1（根列表 index 0）之前");
+    manager.moveGroupBefore("fld_2", "fld_missing");
+    assert.equal(calls.groupMoves.length, 1, "目标分组不存在时不得误移到 index 0");
     manager.setDraggingGroupId(null);
   });
 

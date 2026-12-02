@@ -334,11 +334,13 @@ async function writeRemoteSyncDocument(doc) {
   if (res.reason === "precondition_failed") {
     // 把远端 doc 塞回，供上层 merge 重试（若远端为加密信封先在本地解密）
     if (res.remote?.doc) {
+      const wasEncrypted = isEncryptedSyncEnvelope(res.remote.doc);
       const decoded = await decodeRemoteDocIfEncrypted(res.remote.doc);
       if (!decoded.ok) return decoded.reason;
       return {
         code: "precondition_failed",
         remote: { ...res.remote, doc: decoded.doc },
+        wasEncrypted,
         etag: res.etag,
         revision: res.revision,
         epoch: res.epoch,
@@ -722,6 +724,28 @@ async function pushNowImpl(reason = "manual") {
   }
 
   let lastErr = null;
+  const reconcileRemoteAfterFailure = async (remoteDoc, remoteWasEncrypted, pullReason, remoteRevision = 0) => {
+    baseRevision = Number(remoteRevision || remoteDoc.revision) || baseRevision;
+    const applied = await applyRemoteDoc(remoteDoc, deviceId, pullReason);
+    if (!applied.ok) {
+      if (applied.reason === "doc_conflict" || applied.reason === "device_retired") {
+        return { done: true, result: { ok: false, reason: applied.reason } };
+      }
+      lastErr = applied.reason || "merge_failed";
+      return { done: true, result: null };
+    }
+    const matchesEncryption = Boolean(remoteWasEncrypted) === Boolean(getE2eeConfig().enabled);
+    if (matchesEncryption && isContentEqualToRemote(_getData(), remoteDoc, _status.docId)) {
+      _status.lastRemoteRevision = Number(remoteRevision || remoteDoc.revision) || baseRevision;
+      _status.status = "idle";
+      _status.lastError = "";
+      await clearOutboxSuccess();
+      await saveState();
+      return { done: true, result: { ok: true, skipped: true, reason: "unchanged" } };
+    }
+    return { done: false, result: null };
+  };
+
   for (let attempt = 0; attempt < SYNC_REVISION_RETRY; attempt++) {
     // 每次重取本地快照：412/重试分支可能刚把远端合并进本地（setData 整体替换引用），
     // 沿用循环外的旧快照会把并发方刚合并进来的变更从服务端抹掉
@@ -771,16 +795,18 @@ async function pushNowImpl(reason = "manual") {
       lastErr = "precondition_failed";
       const remoteDoc = writeErr.remote?.doc;
       if (remoteDoc) {
-        baseRevision = Number(writeErr.remote.revision || remoteDoc.revision) || baseRevision;
         // 412 响应携带服务端最新 etag / epoch，必须立即采纳；
         // 否则后续重试仍带旧 If-Match / X-Sync-Epoch，只会一次次再 412/409 直到重试耗尽
         if (writeErr.etag) _status.lastRemoteEtag = writeErr.etag;
         if (Number.isSafeInteger(writeErr.epoch)) _status.lastRemoteEpoch = writeErr.epoch;
-        const applied = await applyRemoteDoc(remoteDoc, deviceId, "push_412_pull");
-        if (!applied.ok) {
-          lastErr = applied.reason || "merge_failed";
-          break;
-        }
+        const step = await reconcileRemoteAfterFailure(
+          remoteDoc,
+          writeErr.wasEncrypted,
+          "push_412_pull",
+          writeErr.remote?.revision,
+        );
+        if (step.result) return step.result;
+        if (step.done) break;
         continue;
       }
     } else {
@@ -811,13 +837,21 @@ async function pushNowImpl(reason = "manual") {
     }
     const again = await readRemoteSyncDocument();
     if (again.ok) {
-      baseRevision = Number(again.doc.revision) || baseRevision;
-      if (again.etag) _status.lastRemoteEtag = again.etag;
-      const applied = await applyRemoteDoc(again.doc, deviceId, "push_retry_pull");
-      if (!applied.ok) {
-        lastErr = applied.reason || "merge_failed";
-        break;
+      const step = await reconcileRemoteAfterFailure(again.doc, again.wasEncrypted, "push_retry_pull");
+      if (step.result) return step.result;
+      if (step.done) break;
+    } else if (
+      again.reason === "device_retired" ||
+      again.reason === "unauthorized" ||
+      again.reason === "e2ee_passphrase_required" ||
+      again.reason === "e2ee_decrypt_failed"
+    ) {
+      if (again.reason !== "device_retired") {
+        _status.status = "error";
+        _status.lastError = again.reason;
+        await saveState();
       }
+      return { ok: false, reason: again.reason };
     }
   }
 

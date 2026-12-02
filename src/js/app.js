@@ -10,6 +10,7 @@ import {
   ALL_BOOKMARKS_GROUP_ID,
   canMoveNodeToFolder,
   cloneDataSnapshot,
+  createFolderNode,
   createItemNode,
   dedupeData,
   ensureAllBookmarksGroup,
@@ -684,18 +685,13 @@ function createDragManagerInstance() {
     moveNodeInList,
     moveNodeToFolder,
     canMoveNodeToFolder,
-    createFolderNode: (childIds) => {
-      const createdAt = Date.now();
-      return {
-        id: `fld_${createdAt}`,
-        type: "folder",
+    createFolderNode: (childIds) =>
+      createFolderNode({
         title: t("folder.newTitle"),
         children: childIds,
-        createdAt,
-        updatedAt: createdAt,
-        titleUpdatedAt: createdAt,
-      };
-    },
+        existingNodes: data?.nodes,
+        minTimestamp: Number(data?.lastUpdated) || 0,
+      }),
     moveGroupToIndex,
     pushBackup,
     queuePersist,

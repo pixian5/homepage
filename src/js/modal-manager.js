@@ -240,113 +240,138 @@ export function createModalManager(options) {
       });
     });
 
+    const saveBtn = $("btnSave");
+    let saving = false;
     $("btnCancel")?.addEventListener("click", closeModal);
-    $("btnSave")?.addEventListener("click", async () => {
-      const state = getState();
-      const snapshot = deepClone(state.data);
-      const url = normalizeUrl(($("fieldUrl")?.value || "").trim());
-      if (!url) {
-        toast(t("error.invalidUrl"), "error");
-        return;
-      }
-      let title = ($("fieldTitle")?.value || "").trim();
-      const titlePending = !title;
-      if (!title) title = new URL(url).hostname;
-      let iconType = iconTypeEl.value;
-      let iconData = "";
-      let color = "";
-
-      if (iconType === "upload") {
-        const file = $("fieldUpload")?.files?.[0];
-        if (file) {
-          iconData = await readIconAsDataUrl(file);
+    saveBtn?.addEventListener("click", async () => {
+      if (saving) return;
+      saving = true;
+      if (saveBtn) saveBtn.disabled = true;
+      let committed = false;
+      let mutated = false;
+      let snapshot = null;
+      try {
+        const url = normalizeUrl(($("fieldUrl")?.value || "").trim());
+        if (!url) {
+          toast(t("error.invalidUrl"), "error");
+          return;
         }
-      } else if (iconType === "color") {
-        color = $("fieldColor")?.value || "#4dd6a8";
-      } else if (iconType === "remote") {
-        const rawRemote = ($("fieldRemote")?.value || "").trim();
-        if (rawRemote) {
-          iconData = normalizeUrl(rawRemote);
-          if (!iconData) {
-            toast(t("error.invalidUrl"), "error");
-            return;
+        let title = ($("fieldTitle")?.value || "").trim();
+        const titlePending = !title;
+        if (!title) title = new URL(url).hostname;
+        let iconType = iconTypeEl.value;
+        let iconData = "";
+        let color = "";
+
+        if (iconType === "upload") {
+          const file = $("fieldUpload")?.files?.[0];
+          if (file) {
+            iconData = await readIconAsDataUrl(file);
+          }
+        } else if (iconType === "color") {
+          color = $("fieldColor")?.value || "#4dd6a8";
+        } else if (iconType === "remote") {
+          const rawRemote = ($("fieldRemote")?.value || "").trim();
+          if (rawRemote) {
+            iconData = normalizeUrl(rawRemote);
+            if (!iconData) {
+              toast(t("error.invalidUrl"), "error");
+              return;
+            }
           }
         }
-      }
 
-      const iconPending = iconType === "auto";
-      if (iconType === "auto") {
-        iconType = "letter";
-      }
-
-      pushBackup();
-      const node = createItemNode({
-        url,
-        title,
-        iconType,
-        iconData,
-        color,
-        titlePending,
-        iconPending,
-      });
-      state.data.nodes[node.id] = node;
-
-      const helpers = getContainerHelpers();
-      const openFolderContainer = state.openFolderId ? helpers.getFolderPlacementContainer(state.openFolderId) : null;
-      const canUseOpenFolder = !!(
-        openFolderContainer &&
-        openFolderContainer.type === "folder" &&
-        !openFolderContainer.deletedAt &&
-        !openFolderContainer.purgedAt
-      );
-      if (canUseOpenFolder) {
-        const targetList = helpers.getPlacementList(openFolderContainer);
-        targetList.push(node.id);
-        helpers.setPlacementList(openFolderContainer, targetList);
-        helpers.touchPlacementContainer(openFolderContainer);
-      } else {
-        if (state.openFolderId) setState({ openFolderId: null });
-        const targetGroup = helpers.getActiveGroup();
-        const targetList = helpers.getPlacementList(targetGroup);
-        targetList.push(node.id);
-        helpers.setPlacementList(targetGroup, targetList);
-        helpers.touchPlacementContainer(targetGroup);
-        if (state.activeGroupId === RECENT_GROUP_ID) {
-          setState({ activeGroupId: targetGroup.id });
+        const iconPending = iconType === "auto";
+        if (iconType === "auto") {
+          iconType = "letter";
         }
-      }
-      state.data.settings.lastActiveGroupId = helpers.getActiveGroup().id;
-      debugLog("add_item", {
-        id: node.id,
-        url,
-        groupId: canUseOpenFolder ? state.openFolderId : helpers.getActiveGroup().id,
-        openFolderId: canUseOpenFolder ? state.openFolderId : "",
-      });
 
-      const result = await persistData();
-      if (!result.ok) {
-        setState({ data: snapshot });
+        const state = getState();
+        snapshot = deepClone(state.data);
+        pushBackup();
+        mutated = true;
+        const node = createItemNode({
+          url,
+          title,
+          iconType,
+          iconData,
+          color,
+          titlePending,
+          iconPending,
+        });
+        state.data.nodes[node.id] = node;
+
+        const helpers = getContainerHelpers();
+        const openFolderContainer = state.openFolderId ? helpers.getFolderPlacementContainer(state.openFolderId) : null;
+        const canUseOpenFolder = !!(
+          openFolderContainer &&
+          openFolderContainer.type === "folder" &&
+          !openFolderContainer.deletedAt &&
+          !openFolderContainer.purgedAt
+        );
+        if (canUseOpenFolder) {
+          const targetList = helpers.getPlacementList(openFolderContainer);
+          targetList.push(node.id);
+          helpers.setPlacementList(openFolderContainer, targetList);
+          helpers.touchPlacementContainer(openFolderContainer);
+        } else {
+          if (state.openFolderId) setState({ openFolderId: null });
+          const targetGroup = helpers.getActiveGroup();
+          const targetList = helpers.getPlacementList(targetGroup);
+          targetList.push(node.id);
+          helpers.setPlacementList(targetGroup, targetList);
+          helpers.touchPlacementContainer(targetGroup);
+          if (state.activeGroupId === RECENT_GROUP_ID) {
+            setState({ activeGroupId: targetGroup.id });
+          }
+        }
+        state.data.settings.lastActiveGroupId = helpers.getActiveGroup().id;
+        debugLog("add_item", {
+          id: node.id,
+          url,
+          groupId: canUseOpenFolder ? state.openFolderId : helpers.getActiveGroup().id,
+          openFolderId: canUseOpenFolder ? state.openFolderId : "",
+        });
+
+        const result = await persistData();
+        if (!result.ok) {
+          setState({ data: snapshot });
+          mutated = false;
+          render();
+          toast(t("error.saveQuota"), "error");
+          return;
+        }
+        committed = true;
         render();
-        toast(t("error.saveQuota"), "error");
-        return;
-      }
-      render();
-      closeModal();
-      if (titlePending) fetchTitleInBackground(node.id, url);
-      if (iconPending) fetchFaviconInBackground(node.id, url);
+        closeModal();
+        if (titlePending) fetchTitleInBackground(node.id, url);
+        if (iconPending) fetchFaviconInBackground(node.id, url);
 
-      if (result.warning === "local_trimmed_backups") {
-        toast(t("toast.add.trimBackup"), "warning");
-      } else if (result.warning === "local_trimmed_icons") {
-        toast(t("toast.add.trimIcons"), "warning");
-      } else if (result.warning === "local_trimmed_background") {
-        toast(t("toast.add.trimBackground"), "warning");
-      } else if (result.warning === "sync_quota_exceeded") {
-        toast(t("toast.add.syncFallback"), "warning");
-      } else if (result.warning === "sync_write_failed") {
-        toast(t("toast.add.syncWriteFailed"), "warning");
-      } else {
-        toast(t("toast.add.success"));
+        if (result.warning === "local_trimmed_backups") {
+          toast(t("toast.add.trimBackup"), "warning");
+        } else if (result.warning === "local_trimmed_icons") {
+          toast(t("toast.add.trimIcons"), "warning");
+        } else if (result.warning === "local_trimmed_background") {
+          toast(t("toast.add.trimBackground"), "warning");
+        } else if (result.warning === "sync_quota_exceeded") {
+          toast(t("toast.add.syncFallback"), "warning");
+        } else if (result.warning === "sync_write_failed") {
+          toast(t("toast.add.syncWriteFailed"), "warning");
+        } else {
+          toast(t("toast.add.success"));
+        }
+      } catch (err) {
+        if (mutated && snapshot) {
+          setState({ data: snapshot });
+          render();
+        }
+        console.warn("openAddModal save failed", err);
+        toast(t("error.saveQuota"), "error");
+      } finally {
+        if (!committed) {
+          saving = false;
+          if (saveBtn) saveBtn.disabled = false;
+        }
       }
     });
   }
@@ -477,94 +502,126 @@ export function createModalManager(options) {
       });
     }
 
+    const saveBtn = $("btnSave");
+    let saving = false;
     $("btnCancel")?.addEventListener("click", closeModal);
-    $("btnSave")?.addEventListener("click", async () => {
-      const state = getState();
-      const targetNode = state.data?.nodes?.[node.id] || node;
-      const nextTitle = ($("fieldTitle")?.value || "").trim() || targetNode.title;
-      let nextUrl = targetNode.url;
-      if (targetNode.type === "item") {
-        nextUrl = normalizeUrl(($("fieldUrl")?.value || "").trim());
-        if (!nextUrl) {
-          toast(t("error.invalidUrl"), "error");
-          return;
-        }
-      }
-
-      let nextRemoteIcon = "";
-      if (targetNode.type === "item" && ($("fieldIconType")?.value || "auto") === "remote") {
-        const rawRemote = ($("fieldRemote")?.value || "").trim();
-        if (rawRemote) {
-          nextRemoteIcon = normalizeUrl(rawRemote);
-          if (!nextRemoteIcon) {
+    saveBtn?.addEventListener("click", async () => {
+      if (saving) return;
+      saving = true;
+      if (saveBtn) saveBtn.disabled = true;
+      let committed = false;
+      let mutated = false;
+      let snapshot = null;
+      try {
+        const initialState = getState();
+        const initialNode = initialState.data?.nodes?.[node.id] || node;
+        const nextTitle = ($("fieldTitle")?.value || "").trim() || initialNode.title;
+        let nextUrl = initialNode.url;
+        const nextIconType = $("fieldIconType")?.value || "auto";
+        if (initialNode.type === "item") {
+          nextUrl = normalizeUrl(($("fieldUrl")?.value || "").trim());
+          if (!nextUrl) {
             toast(t("error.invalidUrl"), "error");
             return;
           }
         }
-      }
 
-      const snapshot = deepClone(state.data);
-      pushBackup();
-
-      const oldUrl = targetNode.url;
-      const oldIconType = targetNode.iconType;
-      const titleChanged = targetNode.title !== nextTitle;
-      const urlChanged = targetNode.type === "item" && oldUrl !== nextUrl;
-      stampNodeFieldChanges(targetNode, { titleChanged, urlChanged });
-
-      targetNode.title = nextTitle;
-      if (targetNode.type === "item") {
-        const url = nextUrl;
-        targetNode.url = url;
-        const iconType = $("fieldIconType")?.value || "auto";
-        targetNode.iconType = iconType;
-        if (iconType === "upload") {
+        let nextRemoteIcon = "";
+        let uploadedIconData = null;
+        if (initialNode.type === "item" && nextIconType === "remote") {
+          const rawRemote = ($("fieldRemote")?.value || "").trim();
+          if (rawRemote) {
+            nextRemoteIcon = normalizeUrl(rawRemote);
+            if (!nextRemoteIcon) {
+              toast(t("error.invalidUrl"), "error");
+              return;
+            }
+          }
+        } else if (initialNode.type === "item" && nextIconType === "upload") {
           const file = $("fieldUpload")?.files?.[0];
-          if (file) targetNode.iconData = await readIconAsDataUrl(file);
-        } else if (iconType === "color") {
-          targetNode.color = $("fieldColor")?.value || targetNode.color;
-          targetNode.iconData = "";
-        } else if (iconType === "remote") {
-          targetNode.iconData = nextRemoteIcon;
-        } else {
-          targetNode.iconData = "";
-        }
-
-        const iconTypeChanged = oldIconType !== iconType;
-        const shouldRefetchIcon = urlChanged || (iconTypeChanged && iconType === "auto");
-
-        if (shouldRefetchIcon) {
-          await clearIconCacheForUrl(oldUrl, url);
-          if (iconType === "auto") {
-            targetNode.iconPending = true;
+          if (file) {
+            uploadedIconData = await readIconAsDataUrl(file);
           }
         }
-      }
 
-      const result = await persistData();
-      if (!result.ok) {
-        setState({ data: snapshot });
+        const state = getState();
+        const targetNode = state.data?.nodes?.[node.id] || node;
+        snapshot = deepClone(state.data);
+        pushBackup();
+        mutated = true;
+
+        const oldUrl = targetNode.url;
+        const oldIconType = targetNode.iconType;
+        const titleChanged = targetNode.title !== nextTitle;
+        const urlChanged = targetNode.type === "item" && oldUrl !== nextUrl;
+        stampNodeFieldChanges(targetNode, { titleChanged, urlChanged });
+
+        targetNode.title = nextTitle;
+        if (targetNode.type === "item") {
+          const url = nextUrl;
+          targetNode.url = url;
+          targetNode.iconType = nextIconType;
+          if (nextIconType === "upload") {
+            if (uploadedIconData !== null) targetNode.iconData = uploadedIconData;
+          } else if (nextIconType === "color") {
+            targetNode.color = $("fieldColor")?.value || targetNode.color;
+            targetNode.iconData = "";
+          } else if (nextIconType === "remote") {
+            targetNode.iconData = nextRemoteIcon;
+          } else {
+            targetNode.iconData = "";
+          }
+
+          const iconTypeChanged = oldIconType !== nextIconType;
+          const shouldRefetchIcon = urlChanged || (iconTypeChanged && nextIconType === "auto");
+
+          if (shouldRefetchIcon) {
+            await clearIconCacheForUrl(oldUrl, url);
+            if (nextIconType === "auto") {
+              targetNode.iconPending = true;
+            }
+          }
+        }
+
+        const result = await persistData();
+        if (!result.ok) {
+          setState({ data: snapshot });
+          mutated = false;
+          render();
+          toast(t("error.saveQuota"), "error");
+          return;
+        }
+        committed = true;
         render();
+        closeModal();
+        if (targetNode.type === "item" && targetNode.iconPending) {
+          fetchFaviconInBackground(targetNode.id, targetNode.url);
+        }
+        if (result.warning === "local_trimmed_backups") {
+          toast(t("toast.save.trimBackup"), "warning");
+        } else if (result.warning === "local_trimmed_icons") {
+          toast(t("toast.save.trimIcons"), "warning");
+        } else if (result.warning === "local_trimmed_background") {
+          toast(t("toast.save.trimBackground"), "warning");
+        } else if (result.warning === "sync_quota_exceeded") {
+          toast(t("toast.save.syncFallback"), "warning");
+        } else if (result.warning === "sync_write_failed") {
+          toast(t("toast.save.syncWriteFailed"), "warning");
+        } else {
+          toast(t("toast.save.success"));
+        }
+      } catch (err) {
+        if (mutated && snapshot) {
+          setState({ data: snapshot });
+          render();
+        }
+        console.warn("openEditModal save failed", err);
         toast(t("error.saveQuota"), "error");
-        return;
-      }
-      render();
-      closeModal();
-      if (targetNode.type === "item" && targetNode.iconPending) {
-        fetchFaviconInBackground(targetNode.id, targetNode.url);
-      }
-      if (result.warning === "local_trimmed_backups") {
-        toast(t("toast.save.trimBackup"), "warning");
-      } else if (result.warning === "local_trimmed_icons") {
-        toast(t("toast.save.trimIcons"), "warning");
-      } else if (result.warning === "local_trimmed_background") {
-        toast(t("toast.save.trimBackground"), "warning");
-      } else if (result.warning === "sync_quota_exceeded") {
-        toast(t("toast.save.syncFallback"), "warning");
-      } else if (result.warning === "sync_write_failed") {
-        toast(t("toast.save.syncWriteFailed"), "warning");
-      } else {
-        toast(t("toast.save.success"));
+      } finally {
+        if (!committed) {
+          saving = false;
+          if (saveBtn) saveBtn.disabled = false;
+        }
       }
     });
   }

@@ -318,6 +318,7 @@ var HomepageDragManager = (() => {
     function moveGroupBefore(sourceId, targetId) {
       if (deps.isAllBookmarksGroup(sourceId) || deps.isAllBookmarksGroup(targetId)) return;
       const targetIndex = deps.getRootFolderIds().indexOf(targetId);
+      if (targetIndex < 0) return;
       deps.moveGroupToIndex(sourceId, targetIndex);
     }
 

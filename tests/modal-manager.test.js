@@ -406,3 +406,171 @@ test("openEditModal retry after failed persist updates rolled-back live node", a
   assert.equal(stateData.nodes.itm_1.url, "https://after.example/");
   assert.equal(originalNode.title, "After", "旧的游离节点对象不应再被重试覆盖");
 });
+
+test("openAddModal prevents duplicate nodes on concurrent btnSave clicks and unlocks on failure", async () => {
+  const modal = createMockElement("modal");
+  const modalOverlay = createMockElement("modalOverlay");
+  const btnSettings = createMockElement("btnSettings", "button");
+  const domElements = {
+    fieldUrl: Object.assign(createMockElement("fieldUrl", "input"), { value: "https://dup.example/" }),
+    fieldTitle: Object.assign(createMockElement("fieldTitle", "input"), { value: "Dup" }),
+    fieldIconType: Object.assign(createMockElement("fieldIconType", "select"), { value: "auto" }),
+    iconExtra: createMockElement("iconExtra", "div"),
+    btnSave: createMockElement("btnSave", "button"),
+    btnCancel: createMockElement("btnCancel", "button"),
+  };
+  globalThis.document = {
+    getElementById: (id) => domElements[id] || null,
+    createElement: (tag) => createMockElement("", tag),
+    importNode: (node) => node,
+    createDocumentFragment: () => {
+      const children = [];
+      return { children, childNodes: children, append: (...nodes) => children.push(...nodes) };
+    },
+  };
+  globalThis.DOMParser = class {
+    parseFromString(_html) {
+      const root = createMockElement("modal-root");
+      root.appendChild(domElements.btnSave);
+      return { getElementById: () => root };
+    }
+  };
+
+  let stateData = {
+    nodes: {},
+    groups: [{ id: "grp_all", name: "全部", order: -1, nodes: [] }],
+    settings: {},
+  };
+  let persistCalls = 0;
+  let releasePersist = null;
+  let persistResult = { ok: false };
+  const manager = createModalManager({
+    modalEl: modal,
+    modalOverlayEl: modalOverlay,
+    btnSettingsEl: btnSettings,
+    t: (k) => k,
+    toast: () => {},
+    getState: () => ({ data: stateData, openFolderId: null, activeGroupId: "grp_all" }),
+    setState: (patch) => {
+      if (patch.data) stateData = patch.data;
+    },
+    readIconAsDataUrl: async () => "",
+    fetchTitleInBackground: () => {},
+    fetchFaviconInBackground: () => {},
+    fetchFaviconNow: async () => true,
+    clearIconCacheForUrl: async () => {},
+    pushBackup: () => {},
+    persistData: () => {
+      persistCalls += 1;
+      return new Promise((resolve) => {
+        releasePersist = () => resolve(persistResult);
+      });
+    },
+    render: () => {},
+    debugLog: () => {},
+    getContainerHelpers: () => ({
+      getFolderPlacementContainer: () => null,
+      getPlacementList: (c) => c.nodes || [],
+      setPlacementList: (c, l) => {
+        c.nodes = l;
+      },
+      touchPlacementContainer: () => {},
+      getActiveGroup: () => stateData.groups[0],
+    }),
+  });
+
+  manager.openAddModal();
+  const firstClick = domElements.btnSave.click();
+  assert.equal(domElements.btnSave.disabled, true);
+  // 并发第二次点击必须被节流忽略
+  const secondClick = domElements.btnSave.click();
+  assert.equal(persistCalls, 1);
+
+  releasePersist();
+  await Promise.all([firstClick, secondClick]);
+  assert.equal(domElements.btnSave.disabled, false, "保存失败回滚后必须解锁按钮以支持重试");
+  assert.equal(stateData.groups[0].nodes.length, 0);
+
+  persistResult = { ok: true };
+  const retryClick = domElements.btnSave.click();
+  releasePersist();
+  await retryClick;
+  assert.equal(persistCalls, 2);
+  assert.equal(stateData.groups[0].nodes.length, 1);
+});
+
+test("openEditModal leaves node intact when upload icon read rejects", async () => {
+  const modal = createMockElement("modal");
+  const modalOverlay = createMockElement("modalOverlay");
+  const btnSettings = createMockElement("btnSettings", "button");
+  const domElements = {
+    fieldUrl: Object.assign(createMockElement("fieldUrl", "input"), { value: "https://new.example/" }),
+    fieldTitle: Object.assign(createMockElement("fieldTitle", "input"), { value: "NewTitle" }),
+    fieldIconType: Object.assign(createMockElement("fieldIconType", "select"), { value: "upload" }),
+    fieldUpload: { files: [{ name: "bad.png" }] },
+    iconExtra: createMockElement("iconExtra", "div"),
+    btnSave: createMockElement("btnSave", "button"),
+    btnCancel: createMockElement("btnCancel", "button"),
+  };
+  globalThis.document = {
+    getElementById: (id) => domElements[id] || null,
+    createElement: (tag) => createMockElement("", tag),
+    importNode: (node) => node,
+    createDocumentFragment: () => {
+      const children = [];
+      return { children, childNodes: children, append: (...nodes) => children.push(...nodes) };
+    },
+  };
+  globalThis.DOMParser = class {
+    parseFromString(_html) {
+      const root = createMockElement("modal-root");
+      root.appendChild(domElements.btnSave);
+      return { getElementById: () => root };
+    }
+  };
+
+  let backups = 0;
+  const stateData = {
+    nodes: {
+      itm_1: {
+        id: "itm_1",
+        type: "item",
+        title: "Old",
+        url: "https://old.example/",
+        iconType: "upload",
+        updatedAt: 10,
+      },
+    },
+    groups: [{ id: "grp_all", name: "全部", order: -1, nodes: ["itm_1"] }],
+    settings: {},
+  };
+  const manager = createModalManager({
+    modalEl: modal,
+    modalOverlayEl: modalOverlay,
+    btnSettingsEl: btnSettings,
+    t: (k) => k,
+    toast: () => {},
+    getState: () => ({ data: stateData, openFolderId: null, activeGroupId: "grp_all" }),
+    setState: () => {},
+    readIconAsDataUrl: async () => {
+      throw new Error("corrupt_image");
+    },
+    fetchTitleInBackground: () => {},
+    fetchFaviconInBackground: () => {},
+    fetchFaviconNow: async () => true,
+    clearIconCacheForUrl: async () => {},
+    pushBackup: () => {
+      backups += 1;
+    },
+    persistData: async () => ({ ok: true }),
+    render: () => {},
+    debugLog: () => {},
+    getContainerHelpers: () => ({}),
+  });
+
+  manager.openEditModal(stateData.nodes.itm_1);
+  await domElements.btnSave.click();
+  assert.equal(backups, 0);
+  assert.equal(stateData.nodes.itm_1.title, "Old");
+  assert.equal(domElements.btnSave.disabled, false);
+});

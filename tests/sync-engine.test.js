@@ -1551,4 +1551,140 @@ describe("sync_engine convergence after pull", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it("short-circuits pushNow after 412 merge when converged and stops cleanly on 412 doc_conflict", async () => {
+    const baseUrl = "https://sync-mock.example";
+    const token = "mock-token";
+    const store = {};
+    const realFetch = globalThis.fetch;
+    globalThis.chrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(keys, cb) {
+            const out = {};
+            for (const key of Array.isArray(keys) ? keys : [keys]) {
+              if (key in store) out[key] = structuredClone(store[key]);
+            }
+            cb(out);
+          },
+          set(obj, cb) {
+            for (const [k, v] of Object.entries(obj)) store[k] = structuredClone(v);
+            cb?.();
+          },
+        },
+        sync: { get: (_k, cb) => cb?.({}), set: (_o, cb) => cb?.() },
+      },
+    };
+
+    const olderRemoteData = baseData(baseUrl, token);
+    olderRemoteData.nodes.n1.title = "OldServer";
+    olderRemoteData.nodes.n1.titleUpdatedAt = 50;
+    olderRemoteData.nodes.n1.urlUpdatedAt = 50;
+    olderRemoteData.nodes.n1.updatedAt = 50;
+    const remoteRev1 = toSyncDocument(olderRemoteData, {
+      deviceId: "dev_other",
+      docId: "doc_shared_412",
+      revision: 1,
+      writtenAt: 100,
+    });
+    remoteRev1.contentHash = hashSyncDocument(remoteRev1);
+
+    const convergedData = baseData(baseUrl, token);
+    convergedData.settings.syncDeviceSecret = "paired_secret";
+    convergedData.settings.syncDeviceSecretUrl = baseUrl;
+    convergedData.nodes.n1.title = "ConvergedTitle";
+    convergedData.nodes.n1.titleUpdatedAt = 300;
+    convergedData.nodes.n1.urlUpdatedAt = 300;
+    convergedData.nodes.n1.updatedAt = 300;
+    convergedData.nodes.n1.updatedBy = "dev_other";
+    const remoteRev2 = toSyncDocument(convergedData, {
+      deviceId: "dev_other",
+      docId: "doc_shared_412",
+      revision: 2,
+      writtenAt: 350,
+    });
+    remoteRev2.contentHash = hashSyncDocument(remoteRev2);
+
+    const foreignDoc = toSyncDocument(convergedData, {
+      deviceId: "dev_foreign",
+      docId: "doc_foreign_other",
+      revision: 9,
+      writtenAt: 400,
+    });
+    foreignDoc.contentHash = hashSyncDocument(foreignDoc);
+
+    let pushCount = 0;
+    let mode = "converge";
+    globalThis.fetch = async (url, init) => {
+      const target = String(url);
+      if (target.endsWith("/v1/sync/confirm")) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (target.endsWith("/v1/sync/state") && init?.method === "GET") {
+        return new Response(JSON.stringify({ revision: 1, doc: remoteRev1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ETag: '"etag-1"' },
+        });
+      }
+      if (target.endsWith("/v1/sync/state") && init?.method === "PUT") {
+        pushCount += 1;
+        const body = mode === "converge" ? { revision: 2, doc: remoteRev2 } : { revision: 9, doc: foreignDoc };
+        return new Response(JSON.stringify(body), {
+          status: 412,
+          headers: { "Content-Type": "application/json", ETag: `"etag-${body.revision}"` },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    try {
+      let data = baseData(baseUrl, token);
+      data.settings.syncDeviceSecret = "paired_secret";
+      data.settings.syncDeviceSecretUrl = baseUrl;
+      data.nodes.n1.title = "LocalTitle";
+      data.nodes.n1.titleUpdatedAt = 200;
+      data.nodes.n1.urlUpdatedAt = 200;
+      data.nodes.n1.updatedAt = 200;
+      data._syncMeta = { docId: "doc_shared_412", revision: 1 };
+      store.homepage_sync_state = { docId: "doc_shared_412", lastRemoteRevision: 1, status: "idle", lastError: "" };
+
+      _setDeviceIdForTests("dev_local_412");
+      initSyncEngine({
+        getData: () => data,
+        setData: (next) => {
+          data = next;
+        },
+        saveLocal: async () => null,
+      });
+
+      const res1 = await pushNow("412_converge_test");
+      assert.equal(res1.ok, true, `pushNow returned: ${JSON.stringify(res1)}`);
+      assert.equal(res1.skipped, true);
+      assert.equal(res1.reason, "unchanged");
+      assert.equal(pushCount, 1, "412 合并后若与远端一致，不得再发多余的 PUT 推高 revision");
+      assert.equal(data.nodes.n1.title, "ConvergedTitle");
+      assert.equal(getSyncStatus().status, "idle");
+
+      // 场景 2：412 返回不同 docId 时立即进入 doc_conflict 而不是覆盖状态或入 outbox
+      mode = "conflict";
+      data.nodes.n1.title = "AnotherEdit";
+      data.nodes.n1.titleUpdatedAt = 500;
+      data.nodes.n1.updatedAt = 500;
+      const res2 = await pushNow("412_conflict_test");
+      assert.equal(res2.ok, false);
+      assert.equal(res2.reason, "doc_conflict");
+      assert.equal(getSyncStatus().status, "need_setup");
+      assert.equal(getSyncStatus().lastError, "doc_conflict");
+      const outbox = await getOutboxSummary();
+      assert.equal(outbox.length, 0);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete globalThis.chrome;
+      _setDeviceIdForTests("");
+    }
+  });
 });

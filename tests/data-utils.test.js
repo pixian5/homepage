@@ -7,6 +7,7 @@ import {
   canMoveNodeToFolder,
   cloneDataSnapshot,
   collectNodeSubtreeIds,
+  createFolderNode,
   createItemNode,
   dedupeData,
   ensureAllBookmarksGroup,
@@ -627,6 +628,29 @@ describe("data-utils", () => {
       assert.equal(isSafeCssColor("red; background-image:url(x)"), false);
       assert.equal(isSafeCssColor("url(https://x)"), false);
       assert.equal(isSafeCssColor(""), false);
+    });
+  });
+
+  describe("createFolderNode", () => {
+    it("generates collision-free ids within the same millisecond and honors minTimestamp", () => {
+      const f1 = createFolderNode({ title: "A", now: 1_700_000_000_000 });
+      const f2 = createFolderNode({ title: "B", now: 1_700_000_000_000 });
+      assert.notEqual(f1.id, f2.id);
+      assert.match(f1.id, /^fld_/);
+      assert.equal(f1.type, "folder");
+
+      const existing = { [f2.id]: f2 };
+      const f3 = createFolderNode({
+        title: "C",
+        children: ["itm_1"],
+        existingNodes: existing,
+        now: 100,
+        minTimestamp: 5000,
+      });
+      assert.equal(Object.hasOwn(existing, f3.id), false);
+      assert.equal(f3.createdAt, 5001);
+      assert.equal(f3.updatedAt, 5001);
+      assert.deepEqual(f3.children, ["itm_1"]);
     });
   });
 });

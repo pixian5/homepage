@@ -11,7 +11,7 @@
  * 扩展环境自带打包资源，Service Worker 无意义且会干扰调试。
  */
 
-const CACHE_VERSION = "homepage-pwa-v3";
+const CACHE_VERSION = "homepage-pwa-v4";
 
 /** 预缓存清单：页面外壳 + 样式 + 前端模块（与 scripts/firefox-modules.json 的 app 链路对应） */
 const PRECACHE_URLS = [
@@ -19,6 +19,7 @@ const PRECACHE_URLS = [
   "styles.css",
   "manifest.webmanifest",
   "logo.png",
+  "js/error-bootstrap.js",
   "js/app.js",
   "js/app-actions.js",
   "js/app-i18n.js",

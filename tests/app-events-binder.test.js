@@ -149,13 +149,16 @@ describe("app-events-binder", () => {
     });
 
     btnAddGroup.trigger("click");
+    btnAddGroup.trigger("click");
 
-    assert.equal(rootGroup.nodes.length, 1);
-    const newFolderId = rootGroup.nodes[0];
-    assert.ok(data.nodes[newFolderId]);
-    assert.equal(data.nodes[newFolderId].title, "新分组");
+    assert.equal(rootGroup.nodes.length, 2);
+    const [firstFolderId, secondFolderId] = rootGroup.nodes;
+    assert.notEqual(firstFolderId, secondFolderId);
+    assert.ok(data.nodes[firstFolderId]);
+    assert.ok(data.nodes[secondFolderId]);
+    assert.equal(data.nodes[firstFolderId].title, "新分组");
     assert.equal(touched, true);
-    assert.equal(nextState?.activeGroupId, newFolderId);
+    assert.equal(nextState?.activeGroupId, secondFolderId);
     assert.equal(rendered, true);
   });
 

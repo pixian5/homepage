@@ -4,6 +4,8 @@
  * 批量选择、打开方式、模态弹窗遮罩交互、全局右键菜单关闭、悬停提示与拖拽投放）。
  */
 
+import { createFolderNode } from "./data-utils.js";
+
 /**
  * 绑定应用所有全局与页面级 DOM 交互事件。
  *
@@ -75,17 +77,14 @@ export function bindAppDomEvents({
   elements?.btnAddGroup?.addEventListener?.("click", () => {
     const data = getData?.();
     if (!data?.nodes) return;
-    const folderId = `fld_${Date.now()}`;
-    const createdAt = Date.now();
-    data.nodes[folderId] = {
-      id: folderId,
-      type: "folder",
+    const folder = createFolderNode({
       title: typeof t === "function" ? t("group.new") : "New Group",
       children: [],
-      createdAt,
-      updatedAt: createdAt,
-      titleUpdatedAt: createdAt,
-    };
+      existingNodes: data.nodes,
+      minTimestamp: Number(data.lastUpdated) || 0,
+    });
+    const folderId = folder.id;
+    data.nodes[folderId] = folder;
     const root = typeof actions?.getRootGroup === "function" ? actions.getRootGroup() : null;
     if (root?.nodes) {
       root.nodes.push(folderId);

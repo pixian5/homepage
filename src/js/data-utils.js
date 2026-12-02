@@ -11,6 +11,7 @@
 import { HOMEPAGE_SCHEMA_VERSION, nextSyncTimestamp, SYNC_TOMBSTONE_TTL_MS } from "./sync_policy.js";
 
 let _itemSeq = 0;
+let _folderNodeSeq = 0;
 const cloneValue = (value) =>
   typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 
@@ -227,6 +228,39 @@ export function createItemNode({
     updatedAt: now,
     titleUpdatedAt: now,
     urlUpdatedAt: now,
+  };
+}
+
+/**
+ * 创建文件夹节点，保证高并发点击下 ID 不冲突且时间戳单调递增。
+ * @param {object} [options]
+ * @param {string} [options.title]
+ * @param {string[]} [options.children]
+ * @param {Record<string, unknown>|null} [options.existingNodes]
+ * @param {number} [options.now]
+ * @param {number} [options.minTimestamp]
+ * @returns {import('./types.js').FolderNode}
+ */
+export function createFolderNode({
+  title = "",
+  children = [],
+  existingNodes = null,
+  now = Date.now(),
+  minTimestamp = 0,
+} = {}) {
+  const createdAt = nextSyncTimestamp(now, minTimestamp);
+  let id = "";
+  do {
+    id = `fld_${createdAt}_${(_folderNodeSeq++).toString(36)}`;
+  } while (existingNodes && Object.hasOwn(existingNodes, id));
+  return {
+    id,
+    type: "folder",
+    title,
+    children: Array.isArray(children) ? [...children] : [],
+    createdAt,
+    updatedAt: createdAt,
+    titleUpdatedAt: createdAt,
   };
 }
 

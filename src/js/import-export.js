@@ -60,6 +60,27 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
 
   const SYNC_SECRET_KEYS = ["syncServerToken", "syncE2eePassphrase", "syncDeviceSecret", "syncDeviceSecretUrl"];
 
+  function resolveExportPlatform() {
+    if (typeof detectExtensionPlatform === "function") return detectExtensionPlatform();
+    const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+    if (/firefox/i.test(ua)) return "firefox";
+    if (/safari/i.test(ua) && !/chrome|crios|android/i.test(ua)) return "safari";
+    return "chrome";
+  }
+
+  function normalizeMergedSyncMeta(mergedState, localSnapshot) {
+    if (!mergedState?._syncMeta || typeof mergedState._syncMeta !== "object") return mergedState;
+    const statusDocId = typeof getSyncStatus === "function" ? getSyncStatus()?.docId : "";
+    const localDocId = localSnapshot?._syncMeta?.docId || statusDocId || "";
+    if (localDocId) {
+      mergedState._syncMeta.docId = localDocId;
+      mergedState._syncMeta.revision = Number(localSnapshot?._syncMeta?.revision) || 0;
+    }
+    // 合并后包含本机原有状态与本地时钟，不能继续沿用导入文档的 contentHash。
+    mergedState._syncMeta.contentHash = "";
+    return mergedState;
+  }
+
   function clearSettingsSyncSecrets(settings) {
     if (!settings || typeof settings !== "object") return;
     for (const key of SYNC_SECRET_KEYS) {
@@ -295,17 +316,20 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
             resetSettingsClockBaseline?.(getData());
             resetPlacementClockBaseline?.(getData());
           } else if (mode === "merge") {
+            const localSnapshot = getData();
             const incomingDoc = toSyncDocument(repairedIncoming, {
               deviceId: `import_${deviceId}`,
               docId: repairedIncoming?._syncMeta?.docId || createDocId(),
               revision: Number(repairedIncoming?._syncMeta?.revision || 1),
               writtenAt: Number(repairedIncoming.lastUpdated || Date.now()),
             });
-            const merged = mergeHomepage(getData(), incomingDoc, { deviceId, now: Date.now() });
+            const merged = mergeHomepage(localSnapshot, incomingDoc, { deviceId, now: Date.now() });
             if (!merged.ok) throw new Error(merged.reason || t("settings.import.mergeFail"));
             if (repairedIncoming?.settings?.backgroundCustom && !merged.state.settings?.backgroundCustom) {
               merged.state.settings.backgroundCustom = repairedIncoming.settings.backgroundCustom;
             }
+            preserveLocalSyncSecrets(merged.state.settings, localSnapshot?.settings);
+            normalizeMergedSyncMeta(merged.state, localSnapshot);
             setData(merged.state);
             resetSettingsClockBaseline?.(getData());
             resetPlacementClockBaseline?.(getData());
@@ -557,14 +581,7 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
           const bundle = exportSyncBundle(getData(), {
             deviceId,
             docId: st?.docId || createDocId(),
-            platform:
-              typeof detectExtensionPlatform === "function"
-                ? detectExtensionPlatform()
-                : /firefox/i.test(navigator.userAgent)
-                  ? "firefox"
-                  : /safari/i.test(navigator.userAgent) && !/chrome|crios|android/i.test(navigator.userAgent)
-                    ? "safari"
-                    : "chrome",
+            platform: resolveExportPlatform(),
           });
           await navigator.clipboard.writeText(JSON.stringify(bundle, null, 2));
           toast(t("settings.sync.exportOk"));
@@ -585,9 +602,12 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
             return;
           }
           await commitImport(() => {
+            const localSnapshot = getData();
             pushBackup();
+            if (!result.state.settings) result.state.settings = {};
+            preserveLocalSyncSecrets(result.state.settings, localSnapshot?.settings);
+            normalizeMergedSyncMeta(result.state, localSnapshot);
             setData(result.state);
-            if (!getData().settings) getData().settings = {};
             resetSettingsClockBaseline(getData());
             resetPlacementClockBaseline(getData());
             // 保持用户当前同步开关
@@ -606,11 +626,11 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
       await runWithButtonState($("btnSyncExportFile"), t("settings.sync.exportingFile"), async () => {
         try {
           const deviceId = await getOrCreateDeviceId();
-          const st = getSyncStatus();
+          const st = typeof getSyncStatus === "function" ? getSyncStatus() : {};
           const bundle = exportSyncBundle(getData(), {
             deviceId,
-            docId: st.docId || createDocId(),
-            platform: detectExtensionPlatform(),
+            docId: st?.docId || createDocId(),
+            platform: resolveExportPlatform(),
           });
           const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
           downloadJsonFile(`homepage-sync-${stamp}.json`, bundle);
@@ -638,9 +658,12 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
             return;
           }
           await commitImport(() => {
+            const localSnapshot = getData();
             pushBackup();
+            if (!result.state.settings) result.state.settings = {};
+            preserveLocalSyncSecrets(result.state.settings, localSnapshot?.settings);
+            normalizeMergedSyncMeta(result.state, localSnapshot);
             setData(result.state);
-            if (!getData().settings) getData().settings = {};
             resetSettingsClockBaseline(getData());
             resetPlacementClockBaseline(getData());
           });

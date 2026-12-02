@@ -754,6 +754,30 @@ describe("sync_bundle", () => {
     assert.ok(result.state.nodes.n1);
     assert.ok(result.state.nodes.n9);
   });
+
+  it("rejects encrypted E2EE envelopes and invalid bundle shapes explicitly", () => {
+    const local = baseData();
+    assert.deepEqual(
+      importSyncBundle(
+        local,
+        { schema: "homepage.sync.e2ee.v1", encrypted: true, ciphertext: "abc" },
+        { deviceId: "d" },
+      ),
+      { ok: false, reason: "encrypted_bundle_unsupported" },
+    );
+    assert.deepEqual(
+      importSyncBundle(
+        local,
+        { schema: "homepage.sync.bundle.v1", payload: { schema: "homepage.sync.e2ee.v1", encrypted: true } },
+        { deviceId: "d" },
+      ),
+      { ok: false, reason: "encrypted_bundle_unsupported" },
+    );
+    assert.deepEqual(importSyncBundle(local, ["not", "an", "object"], { deviceId: "d" }), {
+      ok: false,
+      reason: "invalid_bundle",
+    });
+  });
 });
 
 describe("mergeSettingsByClock convergence", () => {

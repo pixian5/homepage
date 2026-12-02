@@ -346,4 +346,52 @@ describe("sync-server security & snapshots", () => {
     ).json();
     assert.equal(stateAfter.doc.nodes[0].title, "First");
   });
+
+  it("does not rotate or evict history snapshots on confirm, pair, or device retire writes", async () => {
+    const srv = await startIsolatedServer({
+      TOKEN: "snap-preserve-token",
+      MAX_HISTORY_SNAPSHOTS: "2",
+    });
+    cleanups.push(srv);
+
+    for (let rev = 1; rev <= 3; rev += 1) {
+      const putRes = await fetch(`${srv.baseUrl}/v1/sync/state`, {
+        method: "PUT",
+        headers: { Authorization: "Bearer snap-preserve-token", "Content-Type": "application/json" },
+        body: JSON.stringify(makeDoc(rev, `Doc-${rev}`)),
+      });
+      assert.equal(putRes.status, 200);
+    }
+
+    const snapDir = path.join(srv.tmpDir, ".snapshots");
+    const filesBefore = (await readdir(snapDir)).sort();
+    assert.equal(filesBefore.length, 2);
+
+    // 多次执行 pair / confirm / retire 元数据写盘：不得产生新历史快照把 revision 1/2 冲掉
+    for (let i = 1; i <= 4; i += 1) {
+      const pairRes = await fetch(`${srv.baseUrl}/v1/sync/pair`, {
+        method: "POST",
+        headers: { Authorization: "Bearer snap-preserve-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: `dev_snap_${i}` }),
+      });
+      assert.equal(pairRes.status, 200);
+
+      const confirmRes = await fetch(`${srv.baseUrl}/v1/sync/confirm`, {
+        method: "POST",
+        headers: { Authorization: "Bearer snap-preserve-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: `dev_snap_${i}`, revision: 3 }),
+      });
+      assert.equal(confirmRes.status, 200);
+    }
+
+    const retireRes = await fetch(`${srv.baseUrl}/v1/sync/devices/retire`, {
+      method: "POST",
+      headers: { Authorization: "Bearer snap-preserve-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: "dev_snap_1", retired: true }),
+    });
+    assert.equal(retireRes.status, 200);
+
+    const filesAfter = (await readdir(snapDir)).sort();
+    assert.deepEqual(filesAfter, filesBefore, "非文档状态写盘不得新增或淘汰历史文档快照");
+  });
 });

@@ -390,10 +390,12 @@ async function rotateHistorySnapshot() {
   }
 }
 
-async function saveToDisk(snapshot = state) {
+async function saveToDisk(snapshot = state, { rotateSnapshot = true } = {}) {
   if (!snapshot) return;
   await mkdir(path.dirname(DATA_FILE), { recursive: true });
-  await rotateHistorySnapshot();
+  if (rotateSnapshot) {
+    await rotateHistorySnapshot();
+  }
   const tmp = `${DATA_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   const payload = JSON.stringify(
     {
@@ -807,7 +809,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     const deviceId = typeof body?.deviceId === "string" ? body.deviceId.trim() : "";
-    if (!deviceId || deviceId.length > 128) {
+    if (!deviceId || deviceId.length > 128 || /[:\s]/.test(deviceId)) {
       json(res, 400, { error: "invalid_device_id" });
       return;
     }
@@ -845,7 +847,7 @@ const server = createServer(async (req, res) => {
       });
       const next = { ...base, devices };
       try {
-        await saveToDisk(next);
+        await saveToDisk(next, { rotateSnapshot: false });
       } catch (e) {
         console.error("[sync-server] pair save failed", e);
         return { status: 500, body: { error: "save_failed" }, headers: {} };
@@ -880,6 +882,10 @@ const server = createServer(async (req, res) => {
       json(res, 400, { error: "invalid_device_id" });
       return;
     }
+    if (req.authKind === "device" && deviceId !== req.authDevice) {
+      json(res, 403, { error: "device_mismatch", deviceId, expectedDeviceId: req.authDevice || "" });
+      return;
+    }
     if (!Number.isSafeInteger(confirmedRevision) || confirmedRevision < 0) {
       json(res, 400, { error: "invalid_revision" });
       return;
@@ -906,7 +912,7 @@ const server = createServer(async (req, res) => {
         }),
       };
       try {
-        await saveToDisk(nextState);
+        await saveToDisk(nextState, { rotateSnapshot: false });
       } catch (e) {
         console.error("[sync-server] confirm save failed", e);
         return { status: 500, body: { error: "save_failed" }, headers: {} };
@@ -980,7 +986,7 @@ const server = createServer(async (req, res) => {
       });
       const next = { ...state, devices };
       try {
-        await saveToDisk(next);
+        await saveToDisk(next, { rotateSnapshot: false });
       } catch (e) {
         console.error("[sync-server] retire save failed", e);
         return { status: 500, body: { error: "save_failed" }, headers: {} };
@@ -1312,6 +1318,14 @@ const server = createServer(async (req, res) => {
       const validationError = validateSyncDocument(doc);
       if (validationError) {
         return { status: 400, body: { error: validationError }, headers: {} };
+      }
+
+      if (req.authKind === "device" && doc.deviceId.trim() !== req.authDevice) {
+        return {
+          status: 403,
+          body: { error: "device_mismatch", deviceId: doc.deviceId, expectedDeviceId: req.authDevice || "" },
+          headers: {},
+        };
       }
 
       // 已退役设备不得写入：退役是显式动作，之后该设备再推任何数据都拒绝。

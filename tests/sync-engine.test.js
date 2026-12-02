@@ -9,6 +9,7 @@ import {
   cancelScheduledPush,
   ensureDevicePairing,
   getOutboxSummary,
+  getSyncStatus,
   initSyncEngine,
   isContentEqualToRemote,
   isRemoteUpdateFromAnotherDevice,
@@ -1446,6 +1447,104 @@ describe("sync_engine convergence after pull", () => {
       globalThis.fetch = realFetch;
       globalThis.setInterval = realSetInterval;
       globalThis.clearInterval = realClearInterval;
+      delete globalThis.chrome;
+      _setDeviceIdForTests("");
+      await stopServer(child);
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles device_retired and 401 on confirmRemoteRevision by tripping circuit breaker or dropping stale secret", async () => {
+    const port = 33800 + (process.pid % 1500);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const token = "sync-engine-confirm-fuse";
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "homepage-sync-confirm-fuse."));
+    const child = spawn(process.execPath, [path.join(root, "scripts", "sync-server.mjs")], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        HOST: "127.0.0.1",
+        TOKEN: token,
+        DATA_FILE: path.join(tempDir, "state.json"),
+      },
+      stdio: "ignore",
+    });
+
+    const realFetch = globalThis.fetch;
+    let confirmMode = "retired";
+    const store = {};
+    globalThis.chrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(keys, cb) {
+            const out = {};
+            for (const key of Array.isArray(keys) ? keys : [keys]) {
+              if (key in store) out[key] = structuredClone(store[key]);
+            }
+            cb(out);
+          },
+          set(obj, cb) {
+            for (const [k, v] of Object.entries(obj)) store[k] = structuredClone(v);
+            cb?.();
+          },
+        },
+        sync: { get: (_k, cb) => cb?.({}), set: (_o, cb) => cb?.() },
+      },
+    };
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes("/v1/sync/confirm")) {
+        if (confirmMode === "retired") {
+          return new Response(JSON.stringify({ error: "device_retired" }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ error: "unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return realFetch(url, init);
+    };
+
+    try {
+      await waitForHealth(baseUrl, token);
+      let data = baseData(baseUrl, token);
+      _setDeviceIdForTests("dev_confirm_fuse");
+      initSyncEngine({
+        getData: () => data,
+        setData: (next) => {
+          data = next;
+        },
+        saveLocal: async () => null,
+      });
+
+      // 1. confirm 返回 403 device_retired 时应熔断状态为 device_retired
+      const push1 = await pushNow("confirm_retired_test");
+      assert.equal(push1.ok, true);
+      assert.equal(getSyncStatus().status, "device_retired");
+
+      // 2. confirm 返回 401 且本地带已配对的 deviceSecret 时应清理陈旧设备凭据
+      confirmMode = "unauthorized";
+      assert.ok(data.settings.syncDeviceSecret, "push1 自动配对后应已写入真实 deviceSecret");
+      data.nodes.n_second = {
+        id: "n_second",
+        type: "item",
+        title: "Second",
+        url: "https://second.test/",
+        iconType: "auto",
+        updatedAt: 500,
+        updatedBy: "dev_confirm_fuse",
+      };
+      data.groups[0].nodes.push("n_second");
+      const push2 = await pushNow("confirm_unauth_test");
+      assert.equal(push2.ok, true);
+      assert.equal(data.settings.syncDeviceSecret, undefined);
+      assert.equal(data.settings.syncDeviceSecretUrl, undefined);
+    } finally {
+      globalThis.fetch = realFetch;
       delete globalThis.chrome;
       _setDeviceIdForTests("");
       await stopServer(child);

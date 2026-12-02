@@ -38,6 +38,8 @@ function makeField(initial = "") {
     appendChild(item) {
       this.children.push(item);
     },
+    setAttribute() {},
+    removeAttribute() {},
     addEventListener(type, fn) {
       listeners[type] = fn;
     },
@@ -319,5 +321,147 @@ describe("sync-settings-panel", () => {
     for (const id of btnIds) {
       assert.equal(throwPanel.$(id).disabled, false, `${id} should re-enable after throw`);
     }
+  });
+
+  it("handles server switch doc_conflict and pull failures in btnSyncNow without falling through", async () => {
+    globalThis.document = { createElement: () => makeField() };
+    // 1. serverChanged 后遇到 doc_conflict：应弹出冲突解决窗口而非提示「已同步」
+    const fields1 = new Map();
+    const $1 = (id) => {
+      if (!fields1.has(id)) fields1.set(id, makeField());
+      return fields1.get(id);
+    };
+    const conflictToasts = [];
+    let openedConflict = 0;
+    const conflictData = {
+      settings: { syncEnabled: true, syncInterval: "5m", syncServerUrl: "http://old.example", syncServerToken: "t" },
+    };
+    let statusObj = { status: "idle", lastError: "", bytesEstimate: 100, budgetLevel: "green" };
+    const panelConflict = createSyncSettingsPanel({
+      getData: () => conflictData,
+      ui: {
+        $: $1,
+        html,
+        t: (key, vars) => (vars ? `${key}:${JSON.stringify(vars)}` : key),
+        toast: (msg, type = "success") => conflictToasts.push({ msg, type }),
+        openModal: () => {
+          openedConflict += 1;
+        },
+        closeModal: () => {},
+        runWithButtonState: async (_b, _l, fn) => fn(),
+        render: () => {},
+        persistData: async () => ({ ok: true }),
+      },
+      deps: {
+        normalizeSyncInterval: (v) => v || "5m",
+        syncBytesBudgetLevel: () => "green",
+        estimateSyncProjectionBytes: () => 100,
+        getOrCreateDeviceId: async () => "dev_1",
+        getSyncStatus: () => statusObj,
+        getPendingConflict: () => ({ localDocId: "d1", remoteDocId: "d2", remoteRevision: 5 }),
+        reloadSyncState: async () => statusObj,
+        resolveDocConflict: async () => ({ ok: true }),
+        pullNow: async () => ({ ok: true }),
+        pushNow: async () => ({ ok: true }),
+        onSyncEnabledChanged: async () => {
+          statusObj = {
+            status: "need_setup",
+            hasConflict: true,
+            lastError: "doc_conflict",
+            bytesEstimate: 100,
+            budgetLevel: "green",
+          };
+        },
+        refreshSyncInterval: () => {},
+        cancelScheduledPush: () => {},
+        httpHealth: async () => ({ ok: true }),
+        httpPullState: async () => ({ ok: true }),
+        httpGetDevices: async () => ({ ok: true, devices: [] }),
+        httpRetireDevice: async () => ({ ok: true }),
+      },
+    });
+    $1("settingSync").checked = true;
+    $1("settingSyncInterval").value = "5m";
+    $1("settingSyncServerUrl").value = "http://new.example";
+    $1("settingSyncServerToken").value = "t";
+    $1("btnSyncResolveConflict").classList.toggle("hidden", true);
+    panelConflict.bindButtons();
+    await $1("btnSyncNow").click();
+    assert.equal(openedConflict, 0, "切换服务器发生冲突时保留设置面板上的解决按钮而不覆盖弹窗");
+    assert.equal(
+      conflictToasts.some((item) => item.msg === "settings.sync.nowOk"),
+      false,
+    );
+    assert.equal(conflictToasts.at(-1)?.msg, "settings.sync.state.conflict");
+    assert.equal($1("btnSyncResolveConflict").classList.contains("hidden"), false, "冲突状态应显示解决冲突按钮");
+
+    // 2. 同服务器手动同步 pullNow 返回 device_retired 或 http_error 时不得穿透调用 pushNow
+    for (const reason of ["device_retired", "http_error"]) {
+      const fields2 = new Map();
+      const $2 = (id) => {
+        if (!fields2.has(id)) fields2.set(id, makeField());
+        return fields2.get(id);
+      };
+      let pushCalls = 0;
+      const errToasts = [];
+      const sameServerData = {
+        settings: {
+          syncEnabled: true,
+          syncInterval: "5m",
+          syncServerUrl: "http://127.0.0.1:8787",
+          syncServerToken: "tok",
+        },
+      };
+      const panelErr = createSyncSettingsPanel({
+        getData: () => sameServerData,
+        ui: {
+          $: $2,
+          html,
+          t: (key, vars) => (vars ? `${key}:${JSON.stringify(vars)}` : key),
+          toast: (msg, type = "success") => errToasts.push({ msg, type }),
+          openModal: () => {},
+          closeModal: () => {},
+          runWithButtonState: async (_b, _l, fn) => fn(),
+          render: () => {},
+          persistData: async () => ({ ok: true }),
+        },
+        deps: {
+          normalizeSyncInterval: (v) => v || "5m",
+          syncBytesBudgetLevel: () => "green",
+          estimateSyncProjectionBytes: () => 100,
+          getOrCreateDeviceId: async () => "dev_1",
+          getSyncStatus: () => ({
+            status: reason === "device_retired" ? "device_retired" : "error",
+            lastError: reason,
+            bytesEstimate: 100,
+            budgetLevel: "green",
+          }),
+          getPendingConflict: () => null,
+          reloadSyncState: async () => ({ status: "idle" }),
+          resolveDocConflict: async () => ({ ok: true }),
+          pullNow: async () => ({ ok: false, reason }),
+          pushNow: async () => {
+            pushCalls += 1;
+            return { ok: true };
+          },
+          onSyncEnabledChanged: async () => {},
+          refreshSyncInterval: () => {},
+          cancelScheduledPush: () => {},
+          httpHealth: async () => ({ ok: true }),
+          httpPullState: async () => ({ ok: true }),
+          httpGetDevices: async () => ({ ok: true, devices: [] }),
+          httpRetireDevice: async () => ({ ok: true }),
+        },
+      });
+      $2("settingSync").checked = true;
+      $2("settingSyncInterval").value = "5m";
+      $2("settingSyncServerUrl").value = "http://127.0.0.1:8787";
+      $2("settingSyncServerToken").value = "tok";
+      panelErr.bindButtons();
+      await $2("btnSyncNow").click();
+      assert.equal(pushCalls, 0, `${reason} 时不得再穿透调用 pushNow`);
+      assert.equal(errToasts.at(-1).type, "error");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 });

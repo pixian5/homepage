@@ -278,4 +278,53 @@ describe("sync server device credentials", () => {
     assert.equal(listAttempt.ok, false);
     assert.equal(listAttempt.status, 401);
   });
+
+  it("rejects malformed deviceId containing colon or whitespace during pair", async () => {
+    for (const badId of ["dev:bad", "dev bad", "dev\tbad"]) {
+      const res = await httpPairDevice(masterCfg(), { deviceId: badId });
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 400);
+    }
+  });
+
+  it("blocks Device credential impersonating another deviceId on PUT and confirm", async () => {
+    const devA = await httpPairDevice(masterCfg(), { deviceId: "dev_imp_a" });
+    const devB = await httpPairDevice(masterCfg(), { deviceId: "dev_imp_b" });
+    assert.equal(devA.ok, true);
+    assert.equal(devB.ok, true);
+
+    const baseline = await httpPullState(masterCfg());
+    assert.equal(baseline.ok, true);
+
+    const cfgA = { baseUrl, deviceId: "dev_imp_a", deviceSecret: devA.deviceSecret };
+    const spoofDoc = makeDoc("dev_imp_b");
+    const spoofPut = await fetch(`${baseUrl}/v1/sync/state`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Device dev_imp_a:${devA.deviceSecret}`,
+        "Content-Type": "application/json",
+        "If-Match": baseline.etag,
+      },
+      body: JSON.stringify(spoofDoc),
+    });
+    assert.equal(spoofPut.status, 403);
+    assert.equal((await spoofPut.json()).error, "device_mismatch");
+
+    // 停用 dev_imp_b 后确认 dev_imp_a 也不能伪造 dev_imp_b 确认进度
+    const spoofConfirm = await fetch(`${baseUrl}/v1/sync/confirm`, {
+      method: "POST",
+      headers: {
+        Authorization: `Device dev_imp_a:${devA.deviceSecret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ deviceId: "dev_imp_b", revision: baseline.revision }),
+    });
+    assert.equal(spoofConfirm.status, 403);
+    assert.equal((await spoofConfirm.json()).error, "device_mismatch");
+
+    const devices = await httpGetDevices(masterCfg());
+    const bRecord = devices.devices.find((d) => d.deviceId === "dev_imp_b");
+    assert.equal(bRecord.lastConfirmedRevision, 0, "冒充请求不得修改目标设备的确认进度");
+    assert.equal((await httpPullState(cfgA)).ok, true);
+  });
 });

@@ -153,7 +153,12 @@ async function runBrowser(browser) {
     // 后台脚本在临时配置首次安装扩展后打开测试页，不依赖固定扩展 ID。
     await writeFile(
       path.join(extension, "js/smoke-open.js"),
-      '(globalThis.browser || chrome).runtime.onInstalled.addListener(() => (globalThis.browser || chrome).tabs.create({url: "newtab.html"}));\n',
+      [
+        "const api = globalThis.browser || chrome;",
+        'const open = () => api.tabs.create({ url: "newtab.html" });',
+        "api.runtime.onInstalled.addListener(open);",
+        "api.runtime.onStartup.addListener(open);",
+      ].join("\n") + "\n",
     );
     const manifestFile = path.join(extension, "manifest.json");
     const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
@@ -230,7 +235,10 @@ async function runBrowser(browser) {
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
     child.once("error", (error) => settle({ browser, failure: String(error) }));
-    child.once("exit", (code) => settle({ browser, failure: `浏览器提前退出：${code}` }));
+    child.once("exit", (code) => {
+      if (browser === "firefox" && code === 0) return;
+      settle({ browser, failure: `浏览器提前退出：${code}` });
+    });
     timer = setTimeout(() => settle({ browser, failure: "浏览器冒烟测试超时" }), 45000);
     const result = await report;
     if (result.failure) throw new Error(`${result.failure}\n${output}`);

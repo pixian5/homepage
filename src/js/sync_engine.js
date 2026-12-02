@@ -585,7 +585,12 @@ async function confirmRemoteRevision(revision, deviceId) {
   if (!transport.baseUrl || !deviceId) return;
   if (!Number.isSafeInteger(revision) || revision <= 0) return;
   try {
-    await httpConfirmSyncState(transport, { deviceId, revision, protocol: 2 });
+    const res = await httpConfirmSyncState(transport, { deviceId, revision, protocol: 2 });
+    if (res?.reason === "device_retired") {
+      await markDeviceRetired();
+    } else if (res?.reason === "unauthorized" && transport.deviceSecret) {
+      await dropStaleDeviceCredentials();
+    }
   } catch (e) {
     console.warn("confirm sync revision failed", e);
   }

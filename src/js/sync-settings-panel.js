@@ -567,7 +567,12 @@ var HomepageSyncSettingsPanel = (() => {
           if (serverChanged) {
             await onSyncEnabledChanged(true);
             const st = getSyncStatus();
-            if (String(st.lastError || "").includes("unauthorized")) toast(t("settings.sync.unauthorized"), "error");
+            if (st.status === "need_setup") {
+              toast(t("settings.sync.state.conflict"), "warning");
+            } else if (st.status === "device_retired") {
+              toast(t("settings.sync.testFail", { reason: st.lastError || "device_retired" }), "error");
+            } else if (String(st.lastError || "").includes("unauthorized"))
+              toast(t("settings.sync.unauthorized"), "error");
             else if (st.status === "error" && st.lastError)
               toast(t("settings.sync.testFail", { reason: st.lastError }), "error");
             else if (st.status === "quota") toast(t("settings.sync.state.quota"), "warning");
@@ -581,6 +586,12 @@ var HomepageSyncSettingsPanel = (() => {
             }
             if (pull?.reason === "unauthorized") {
               toast(t("settings.sync.unauthorized"), "error");
+              void refreshSyncStatusLine();
+              return;
+            }
+            if (pull?.reason === "device_retired") {
+              const st = getSyncStatus();
+              toast(t("settings.sync.testFail", { reason: st.lastError || "device_retired" }), "error");
               void refreshSyncStatusLine();
               return;
             }
@@ -606,12 +617,25 @@ var HomepageSyncSettingsPanel = (() => {
               void refreshSyncStatusLine();
               return;
             }
+            if (pull && pull.ok === false) {
+              toast(
+                t("settings.sync.testFail", {
+                  reason: (pull.reason || "pull_failed") + (pull.error ? ` · ${pull.error}` : ""),
+                }),
+                "error",
+              );
+              void refreshSyncStatusLine();
+              return;
+            }
             const res = await pushNow("manual");
             if (res?.reason === "doc_conflict") {
               openSyncConflictModal();
             } else if (res?.reason === "sync_quota_total") toast(t("settings.sync.state.quota"), "warning");
             else if (res?.reason === "unauthorized") {
               toast(t("settings.sync.unauthorized"), "error");
+            } else if (res?.reason === "device_retired") {
+              const st = getSyncStatus();
+              toast(t("settings.sync.testFail", { reason: st.lastError || "device_retired" }), "error");
             } else if (res?.reason === "e2ee_passphrase_required" || res?.reason === "e2ee_decrypt_failed") {
               toast(
                 t(
@@ -629,7 +653,7 @@ var HomepageSyncSettingsPanel = (() => {
               toast(t("settings.sync.importFail", { reason: res.reason || "push" }), "error");
             } else toast(t("settings.sync.nowOk"));
           }
-          void refreshSyncStatusLine();
+          await refreshSyncStatusLine();
           render();
           void refreshSyncDevices();
         } catch (e) {

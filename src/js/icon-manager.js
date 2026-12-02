@@ -145,7 +145,7 @@ var HomepageIconManager = (() => {
      * 旧缓存只有远程 URL（{ url }）：后台异步抓取为 dataURL 并更新缓存，
      * 成功后直接更新 img.src，避免全量 render 闪烁。
      */
-    async function migrateIconCacheToDataUrl(node, img) {
+    async function migrateIconCacheToDataUrl(node, img, isStale = null) {
       if (!node?.url || node.iconType !== "auto" || _migratingIcons.has(node.url)) return;
       _migratingIcons.add(node.url);
       try {
@@ -159,7 +159,10 @@ var HomepageIconManager = (() => {
         cache[node.url] = { dataUrl, ts: Date.now() };
         if (siteKey) cache[siteKey] = { dataUrl, ts: Date.now() };
         await saveIconCache(cache);
-        if (img?.isConnected) img.src = dataUrl;
+        if (isStale?.() || !img?.isConnected) return;
+        img.onerror = null;
+        img.onload = null;
+        img.src = dataUrl;
       } finally {
         _migratingIcons.delete(node.url);
       }
@@ -182,25 +185,37 @@ var HomepageIconManager = (() => {
         const settings = deps.getData()?.settings;
         if (node.url && settings?.iconFetch && !iconSrc.startsWith("data:")) {
           const triedCandidates = new Set([iconSrc]);
+          let switching = false;
           const tryNext = async () => {
-            const nextIcon = await trySwitchToNextFavicon(node.url, triedCandidates);
-            if (nextIcon) {
-              img.src = nextIcon;
-              return;
+            if (switching || opts.isStale?.() || !img.isConnected) return;
+            switching = true;
+            try {
+              const nextIcon = await trySwitchToNextFavicon(node.url, triedCandidates);
+              if (opts.isStale?.() || !img.isConnected) return;
+              if (nextIcon) {
+                if (nextIcon.startsWith("data:")) {
+                  img.onerror = null;
+                  img.onload = null;
+                }
+                img.src = nextIcon;
+                return;
+              }
+              img.onerror = null;
+              img.onload = null;
+              img.src = fallback;
+              await markIconLoadFailed(node.url);
+            } finally {
+              switching = false;
             }
-            img.onerror = null;
-            img.onload = null;
-            img.src = fallback;
-            await markIconLoadFailed(node.url);
           };
           img.onerror = tryNext;
           img.onload = () => {
             if (img.naturalWidth < 16 && img.naturalHeight < 16) {
-              tryNext();
+              void tryNext();
             }
           };
           // 旧缓存只有远程 URL，后台异步抓取为 dataURL 更新缓存
-          void migrateIconCacheToDataUrl(node, img);
+          void migrateIconCacheToDataUrl(node, img, opts.isStale);
         }
       });
     }

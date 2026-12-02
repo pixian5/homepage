@@ -10,7 +10,7 @@ import {
   storageSet as sharedStorageSet,
   storageArea,
 } from "./js/shared-utils.js";
-import { getStorageKey, loadData } from "./js/storage.js";
+import { getStorageKey, isStorageReadFailure, loadData } from "./js/storage.js";
 import { getOrCreateDeviceId } from "./js/sync_ids.js";
 
 const ROOT_KEY = getStorageKey();
@@ -33,6 +33,7 @@ const TOAST_STYLE_PROPS = {
   fontFamily: TOAST_FONT_STACK,
 };
 let popupLanguage = "zh-CN";
+let popupActionInFlight = false;
 
 function showPopupError(message) {
   const empty = document.getElementById("empty");
@@ -287,7 +288,7 @@ function buildFolderMenuTree(host, folders, onPick) {
     button.title = folder.path.join(" / ");
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      onPick(folder);
+      onPick(folder, button);
     });
     row.appendChild(button);
     const children = childrenOf(folder);
@@ -337,18 +338,30 @@ function renderBookmarkFolderMenu(data, tab) {
   const menu = document.getElementById("bookmarkFolderMenu");
   if (!menu) return;
   bindMenuToggle("addBookmarkMenu", "addBookmarkToggle");
-  buildFolderMenuTree(menu, collectBookmarkFolders(data), async (folder) => {
-    const result = await saveToContainer(tab, folder.id, tab?.title || "");
-    if (result?.error) {
-      showPopupError(explainSaveError(result) || tr("saveFailed", popupLanguage));
-      return;
+  buildFolderMenuTree(menu, collectBookmarkFolders(data), async (folder, button) => {
+    if (popupActionInFlight) return;
+    popupActionInFlight = true;
+    if (button) button.disabled = true;
+    let closed = false;
+    try {
+      const result = await saveToContainer(tab, folder.id, tab?.title || "");
+      if (result?.error) {
+        showPopupError(explainSaveError(result) || tr("saveFailed", popupLanguage));
+        return;
+      }
+      await showToastInTab(
+        tab,
+        tr("savedToGroup", popupLanguage, { name: result.groupName || tr("unnamed", popupLanguage) }),
+        result.fontSize,
+      );
+      closed = true;
+      window.close();
+    } finally {
+      if (!closed) {
+        popupActionInFlight = false;
+        if (button) button.disabled = false;
+      }
     }
-    await showToastInTab(
-      tab,
-      tr("savedToGroup", popupLanguage, { name: result.groupName || tr("unnamed", popupLanguage) }),
-      result.fontSize,
-    );
-    window.close();
   });
 }
 
@@ -365,6 +378,10 @@ async function saveAllTabsToContainer(containerId) {
     return { error: "no_valid_tabs" };
   }
   const { data } = await loadLatestData();
+  if (isStorageReadFailure(data)) {
+    await appendLog({ ts: Date.now(), stage: "storage_unreadable" });
+    return { error: "save_failed" };
+  }
   if (!data?.groups || !data.nodes) {
     await appendLog({ ts: Date.now(), stage: "no_data" });
     return { error: "no_data" };
@@ -403,21 +420,33 @@ function renderSaveAllTabsMenu(data, tab) {
   const menu = document.getElementById("saveAllTabsFolderMenu");
   if (!menu) return;
   bindMenuToggle("saveAllTabsMenu", "saveAllTabsToggle");
-  buildFolderMenuTree(menu, collectBookmarkFolders(data), async (folder) => {
-    const result = await saveAllTabsToContainer(folder.id);
-    if (result?.error) {
-      showPopupError(explainSaveAllError(result) || tr("saveAllFailed", popupLanguage));
-      return;
+  buildFolderMenuTree(menu, collectBookmarkFolders(data), async (folder, button) => {
+    if (popupActionInFlight) return;
+    popupActionInFlight = true;
+    if (button) button.disabled = true;
+    let closed = false;
+    try {
+      const result = await saveAllTabsToContainer(folder.id);
+      if (result?.error) {
+        showPopupError(explainSaveAllError(result) || tr("saveAllFailed", popupLanguage));
+        return;
+      }
+      await showToastInTab(
+        tab,
+        tr("savedAllToGroup", popupLanguage, {
+          count: result.count,
+          name: result.groupName || tr("unnamed", popupLanguage),
+        }),
+        result.fontSize,
+      );
+      closed = true;
+      window.close();
+    } finally {
+      if (!closed) {
+        popupActionInFlight = false;
+        if (button) button.disabled = false;
+      }
     }
-    await showToastInTab(
-      tab,
-      tr("savedAllToGroup", popupLanguage, {
-        count: result.count,
-        name: result.groupName || tr("unnamed", popupLanguage),
-      }),
-      result.fontSize,
-    );
-    window.close();
   });
 }
 
@@ -497,6 +526,10 @@ async function saveToContainer(tab, selectedContainerId, customTitle = "") {
     return { error: "invalid_url" };
   }
   const { data } = await loadLatestData();
+  if (isStorageReadFailure(data)) {
+    await appendLog({ ts: Date.now(), stage: "storage_unreadable" });
+    return { error: "save_failed" };
+  }
   if (!data?.groups || !data.nodes) {
     await appendLog({ ts: Date.now(), stage: "no_data" });
     return { error: "no_data" };
@@ -599,10 +632,15 @@ function explainSaveError(result) {
  * 初始化
  */
 async function init() {
+  popupActionInFlight = false;
   const { data } = await loadLatestData();
   popupLanguage =
     normalizeLanguage(data?.settings?.language || detectPreferredLanguage(POPUP_SUPPORTED_LANGUAGES)) || "zh-CN";
   applyPopupI18n(popupLanguage);
+  if (isStorageReadFailure(data)) {
+    showPopupError(tr("loadFailed", popupLanguage));
+    return;
+  }
   const tab = await getCurrentTab();
   if (!data?.groups?.length) {
     showPopupError(tr("noData", popupLanguage));
@@ -612,14 +650,29 @@ async function init() {
   renderBookmarkFolderMenu(data, tab);
   renderSaveAllTabsMenu(data, tab);
   renderPopupBookmarks(data, tab);
-  document.getElementById("btnOpenLeftSidebar")?.addEventListener("click", async () => {
-    if (await openBookmarkSidebar(tab, data, "left")) window.close();
-    else showPopupError(tr("openLeftSidebarFail", popupLanguage));
-  });
-  document.getElementById("btnOpenRightSidebar")?.addEventListener("click", async () => {
-    if (await openBookmarkSidebar(tab, data, "right")) window.close();
-    else showPopupError(tr("openRightSidebarFail", popupLanguage));
-  });
+  const handleSidebarOpen = async (side, failKey, btn) => {
+    if (popupActionInFlight) return;
+    popupActionInFlight = true;
+    if (btn) btn.disabled = true;
+    let closed = false;
+    try {
+      if (await openBookmarkSidebar(tab, data, side)) {
+        closed = true;
+        window.close();
+      } else {
+        showPopupError(tr(failKey, popupLanguage));
+      }
+    } finally {
+      if (!closed) {
+        popupActionInFlight = false;
+        if (btn) btn.disabled = false;
+      }
+    }
+  };
+  const btnLeft = document.getElementById("btnOpenLeftSidebar");
+  btnLeft?.addEventListener("click", () => void handleSidebarOpen("left", "openLeftSidebarFail", btnLeft));
+  const btnRight = document.getElementById("btnOpenRightSidebar");
+  btnRight?.addEventListener("click", () => void handleSidebarOpen("right", "openRightSidebarFail", btnRight));
 }
 
 if (typeof document !== "undefined" && document.getElementById("popupBookmarkList")) {

@@ -64,6 +64,10 @@ var HomepageSettingsController = (() => {
     const ieCtl = createImportExport(_ctx, syncPanelCtl.refreshSyncStatusLine);
 
     function openSettingsModal() {
+      if (state.settingsSaveTimer) {
+        clearTimeout(state.settingsSaveTimer);
+        state.settingsSaveTimer = null;
+      }
       state.settingsOpen = true;
       const modalHtml = buildSettingsModalHtml({
         html,
@@ -107,11 +111,12 @@ var HomepageSettingsController = (() => {
         }
       });
       $("settingLanguage").addEventListener("change", async () => {
-        getData().settings.language = normalizeLanguage($("settingLanguage").value) || detectPreferredLanguage();
-        applyStaticI18n();
-        render();
-        await persistData();
-        if (state.settingsOpen) openSettingsModal();
+        if (state.settingsSaveTimer) {
+          clearTimeout(state.settingsSaveTimer);
+          state.settingsSaveTimer = null;
+        }
+        const saved = await saveSettings({ close: false, toastOnSave: false });
+        if (saved?.ok !== false && state.settingsOpen) openSettingsModal();
       });
 
       ieCtl.bindButtons();
@@ -210,11 +215,11 @@ var HomepageSettingsController = (() => {
       const saveSettings = async ({ close = false, toastOnSave = false } = {}) => {
         if (state.settingsSaving) {
           state.settingsSaveQueued = true;
-          return;
+          return { queued: true };
         }
         // 设置表单不在 DOM（已进入导入/导出等子面板）时不要读 null
         if (!$("settingShowSearch")) {
-          return;
+          return { ok: false };
         }
         state.settingsSaving = true;
         try {
@@ -237,7 +242,11 @@ var HomepageSettingsController = (() => {
           applyDensity();
           applyTheme();
           applyStaticI18n();
-          await persistData();
+          const persistRes = await persistData();
+          if (persistRes && persistRes.ok === false) {
+            toast(t("error.saveQuota"), "error");
+            return { ok: false, err: persistRes.err || "" };
+          }
           const e2eeSyncTrigger = Boolean(
             getData().settings.syncEnabled &&
               e2eeChanged &&
@@ -254,12 +263,13 @@ var HomepageSettingsController = (() => {
           loadBackground();
           if (toastOnSave) toast(t("settings.saved"));
           if (close) closeModal();
+          return { ok: true };
         } finally {
           state.settingsSaving = false;
-        }
-        if (state.settingsSaveQueued) {
-          state.settingsSaveQueued = false;
-          void saveSettings({ close: false, toastOnSave: false });
+          if (state.settingsSaveQueued) {
+            state.settingsSaveQueued = false;
+            void saveSettings({ close: false, toastOnSave: false });
+          }
         }
       };
       state.settingsSaveNow = saveSettings;
@@ -289,6 +299,8 @@ var HomepageSettingsController = (() => {
       updateBgControls(false);
 
       qsa("input, select, textarea", elements.modal).forEach((el) => {
+        const fieldId = el.id || el.getAttribute?.("id") || "";
+        if (fieldId === "settingLanguage" || fieldId === "settingBgType" || fieldId === "settingBgFile") return;
         const type = el.getAttribute("type") || "";
         const eventName = type === "checkbox" || el.tagName === "SELECT" ? "change" : "input";
         el.addEventListener(eventName, () => scheduleSettingsSave(false));

@@ -12,6 +12,9 @@ function createHarness({
   mergeHomepageImpl,
   isContentEqualToRemote,
   getE2eeConfig,
+  saveLocalImpl,
+  clearOutboxImpl,
+  confirmRemoteRevisionImpl,
 } = {}) {
   const options = { isContentEqualToRemote, getE2eeConfig };
   let pendingRemote = initialPendingRemote;
@@ -38,6 +41,9 @@ function createHarness({
     pushNow: [],
     applied: [],
     writtenDocs: [],
+    savedLocal: [],
+    clearedOutbox: 0,
+    confirmed: [],
   };
 
   const resolver = createSyncConflictResolver({
@@ -68,6 +74,18 @@ function createHarness({
         calls.applied.push({ nextState, docId, stats });
         return { ok: true };
       }),
+    saveLocal: async (next) => {
+      calls.savedLocal.push(structuredClone(next));
+      return saveLocalImpl ? saveLocalImpl(next) : null;
+    },
+    clearOutboxSuccess: async () => {
+      calls.clearedOutbox += 1;
+      if (clearOutboxImpl) await clearOutboxImpl();
+    },
+    confirmRemoteRevision: async (rev, devId) => {
+      calls.confirmed.push({ rev, devId });
+      if (confirmRemoteRevisionImpl) await confirmRemoteRevisionImpl(rev, devId);
+    },
     pushNowImpl: async (reason) => {
       calls.pushNow.push(reason);
       return { ok: true };
@@ -169,6 +187,12 @@ describe("sync_conflict_resolver", () => {
     assert.equal("conflictRemoteDocId" in hOk.status, false);
     assert.equal("conflictLocalDocId" in hOk.status, false);
     assert.equal(hOk.calls.writtenDocs[0].contentHash, "hash_doc_local_7");
+    assert.equal(hOk.getData()._syncMeta?.revision, 7);
+    assert.equal(hOk.getData()._syncMeta?.contentHash, "hash_doc_local_7");
+    assert.equal(hOk.getData()._syncMeta?.lastWriteSource, "sync_meta");
+    assert.equal(hOk.calls.savedLocal.length, 1);
+    assert.equal(hOk.calls.clearedOutbox, 1);
+    assert.deepEqual(hOk.calls.confirmed, [{ rev: 7, devId: "dev_local" }]);
 
     const hFail = createHarness({
       initialStatus: {
@@ -185,6 +209,7 @@ describe("sync_conflict_resolver", () => {
       writeRemoteImpl: async () => ({
         code: "etag_mismatch",
         etag: '"rev-8"',
+        epoch: 4,
         remote: { doc: { docId: "doc_remote_new", revision: 8, groups: [], nodes: [] } },
       }),
     });
@@ -194,6 +219,22 @@ describe("sync_conflict_resolver", () => {
     assert.equal(hFail.status.status, "need_setup");
     assert.equal(hFail.status.conflictRemoteDocId, "doc_remote_new");
     assert.equal(hFail.status.lastRemoteEtag, '"rev-8"');
+    assert.equal(hFail.status.lastRemoteEpoch, 4);
+
+    // 遇 device_retired 时保留设备退役熔断态，不被覆写回 need_setup
+    const hRetired = createHarness({
+      initialStatus: { status: "need_setup", docId: "doc_local", conflictRemoteDocId: "doc_remote" },
+      initialPendingRemote: { docId: "doc_remote", revision: 6, groups: [], nodes: [] },
+      readRemoteImpl: async () => ({ ok: true, doc: { docId: "doc_remote", revision: 6, groups: [], nodes: [] } }),
+      writeRemoteImpl: async () => {
+        hRetired.status.status = "device_retired";
+        hRetired.status.lastError = "device_retired";
+        return "device_retired";
+      },
+    });
+    const retiredRes = await hRetired.resolver.resolveDocConflict("local");
+    assert.deepEqual(retiredRes, { ok: false, reason: "device_retired" });
+    assert.equal(hRetired.status.status, "device_retired");
   });
 
   it("handles choice=remote preserving backgroundCustom and triggers resolve_remote push", async () => {
@@ -257,5 +298,7 @@ describe("sync_conflict_resolver", () => {
     const res = await h.resolver.resolveDocConflict("remote");
     assert.deepEqual(res, { ok: true, choice: "remote" });
     assert.deepEqual(h.calls.pushNow, []);
+    assert.equal(h.calls.clearedOutbox, 1);
+    assert.deepEqual(h.calls.confirmed, [{ rev: 12, devId: "dev_local" }]);
   });
 });

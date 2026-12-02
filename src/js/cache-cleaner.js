@@ -27,7 +27,7 @@ export async function pruneUnusedCachesQuietly(options = {}) {
   try {
     const data = typeof getData === "function" ? getData() : null;
     const bookmarkUrls = Object.values(data?.nodes || {})
-      .filter((n) => n?.type === "item" && typeof n.url === "string" && n.url)
+      .filter((n) => n?.type === "item" && !n.deletedAt && !n.purgedAt && typeof n.url === "string" && n.url)
       .map((n) => n.url);
 
     const res = await prune({

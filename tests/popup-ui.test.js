@@ -189,4 +189,104 @@ describe("popup UI rendering and i18n", () => {
     assert.equal(byId.get("empty").classList.contains("hidden"), false);
     assert.equal(closedCount, 0);
   });
+
+  it("refuses to render save menu or overwrite storage on read failure, and deduplicates rapid double clicks", async () => {
+    const { doc, byId } = createFakePopupDom();
+    globalThis.document = doc;
+    let closedCount = 0;
+    globalThis.window = {
+      close: () => {
+        closedCount += 1;
+      },
+    };
+
+    // 场景 1：initPopup 读取阶段遇到 storage.local 持续报错 → 显示 loadFailed 且不写回默认空数据
+    let writeCalls = 0;
+    globalThis.chrome = {
+      runtime: {
+        lastError: { message: "io_read_denied" },
+        sendMessage: (_msg, cb) => cb?.({ ok: true }),
+        getURL: (p) => `chrome-extension://ext/${p}`,
+      },
+      tabs: { query: (_q, cb) => cb?.([]) },
+      storage: {
+        local: {
+          get: (_keys, cb) => cb?.({}),
+          set: () => {
+            writeCalls += 1;
+          },
+        },
+      },
+    };
+
+    await initPopup();
+    assert.equal(byId.get("empty").classList.contains("hidden"), false);
+    assert.equal(writeCalls, 0, "读取失败不得调用 storage.set 写入默认值覆盖库");
+
+    // 场景 2：正常初始化后，先验证保存阶段遇读取失败时不写盘覆盖，再验证连点文件夹仅写盘一次
+    const storedData = {
+      schemaVersion: 2,
+      settings: { language: "zh-CN", openMode: "current" },
+      groups: [{ id: "grp_all", name: "全部", order: -1, systemAllGroup: true, nodes: [] }],
+      nodes: {},
+      backups: [],
+      lastUpdated: 1000,
+    };
+    let simulateReadError = false;
+    const dataWrites = [];
+    let releaseFirstWrite = null;
+    globalThis.chrome = {
+      runtime: {
+        get lastError() {
+          return simulateReadError ? { message: "transient_read_fail" } : null;
+        },
+        sendMessage: (_msg, cb) => cb?.({ ok: true }),
+        getURL: (p) => `chrome-extension://ext/${p}`,
+      },
+      tabs: {
+        query: (_q, cb) => cb?.([{ id: 7, url: "https://tab.example.test/", title: "Tab" }]),
+        sendMessage: (_tabId, _msg, cb) => cb?.({ ok: true }),
+      },
+      storage: {
+        local: {
+          get: (keys, cb) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            if (list.includes("homepage_data"))
+              cb?.(simulateReadError ? {} : { homepage_data: structuredClone(storedData) });
+            else cb?.({});
+          },
+          set: (obj, cb) => {
+            if ("homepage_data" in obj) {
+              dataWrites.push(structuredClone(obj.homepage_data));
+              releaseFirstWrite = () => cb?.();
+              return;
+            }
+            cb?.();
+          },
+        },
+      },
+    };
+
+    await initPopup();
+    const folderBtn = byId.get("bookmarkFolderMenu").children[0].children[0];
+    assert.ok(folderBtn);
+
+    // 2a. 保存期间读取失败：不覆盖 homepage_data 且按钮解锁可重试
+    simulateReadError = true;
+    folderBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    assert.equal(dataWrites.length, 0);
+    assert.equal(folderBtn.disabled, false);
+
+    // 2b. 恢复正常后连点两次：仅触发一次写盘，不重复添加节点
+    simulateReadError = false;
+    folderBtn.click();
+    folderBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(dataWrites.length, 1);
+    assert.equal(dataWrites[0].groups[0].nodes.length, 1);
+    releaseFirstWrite?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(closedCount, 1);
+  });
 });

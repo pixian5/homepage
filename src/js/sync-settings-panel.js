@@ -41,6 +41,8 @@ var HomepageSyncSettingsPanel = (() => {
       ensureDevicePairing,
     } = { ...(ctx?.ui || {}), ...(ctx?.deps || {}) };
 
+    let devicesReqSeq = 0;
+
     function openSyncConflictModal() {
       const pending = getPendingConflict();
       if (!pending) {
@@ -61,7 +63,11 @@ var HomepageSyncSettingsPanel = (() => {
         </div>
       `;
       openModal(modalHtml);
+      let resolving = false;
+      let resolved = false;
       const run = async (choice) => {
+        if (resolving) return;
+        resolving = true;
         const btnIds = ["btnConflictMerge", "btnConflictLocal", "btnConflictRemote", "btnConflictCancel"];
         for (const id of btnIds) {
           const b = $(id);
@@ -73,6 +79,7 @@ var HomepageSyncSettingsPanel = (() => {
             toast(t("settings.sync.importFail", { reason: res?.reason || "conflict" }), "error");
             return;
           }
+          resolved = true;
           closeModal();
           toast(t("settings.sync.conflict.done"));
           render();
@@ -80,9 +87,12 @@ var HomepageSyncSettingsPanel = (() => {
         } catch (e) {
           toast(t("settings.sync.importFail", { reason: e?.message || "conflict" }), "error");
         } finally {
-          for (const id of btnIds) {
-            const b = $(id);
-            if (b) b.disabled = false;
+          if (!resolved) {
+            resolving = false;
+            for (const id of btnIds) {
+              const b = $(id);
+              if (b) b.disabled = false;
+            }
           }
         }
       };
@@ -301,6 +311,7 @@ var HomepageSyncSettingsPanel = (() => {
       const listEl = $("syncDevicesList");
       const healthEl = $("syncDevicesHealth");
       if (!listEl || !healthEl) return;
+      const reqId = ++devicesReqSeq;
       const cfg = applySyncSettingsFromForm();
       if (!cfg.url) {
         healthEl.textContent = "";
@@ -310,12 +321,14 @@ var HomepageSyncSettingsPanel = (() => {
       }
       const transportCfg = toTransportConfig(cfg);
       const localDeviceId = await getOrCreateDeviceId().catch(() => "");
+      if (reqId !== devicesReqSeq || listEl.isConnected === false) return;
       listEl.dataset.state = "loading";
       healthEl.textContent = t("settings.sync.devices.loading");
       const [devicesRes, healthRes] = await Promise.all([
         httpGetDevices(transportCfg),
         httpHealth(transportCfg).catch(() => null),
       ]);
+      if (reqId !== devicesReqSeq || listEl.isConnected === false) return;
       if (!devicesRes.ok) {
         listEl.dataset.state = "error";
         healthEl.textContent =
@@ -447,6 +460,7 @@ var HomepageSyncSettingsPanel = (() => {
           empty.textContent = t("settings.sync.snapshots.empty");
           container.appendChild(empty);
         } else {
+          let restoringSnapshot = false;
           for (const snap of snapshots) {
             const kb = snap.bytes < 1024 ? `${snap.bytes} B` : `${(snap.bytes / 1024).toFixed(1)} KB`;
             const mode = t(snap.encrypted ? "settings.sync.health.encrypted" : "settings.sync.health.plaintext");
@@ -463,18 +477,33 @@ var HomepageSyncSettingsPanel = (() => {
             btn.className = "icon-btn btn-snap-restore";
             btn.textContent = t("settings.sync.snapshots.restore");
             btn.addEventListener("click", async () => {
-              if (!snap.id || !confirm(t("settings.sync.snapshots.restoreConfirm"))) return;
-              await runWithButtonState(btn, t("settings.sync.state.syncing"), async () => {
-                const restored = await httpRestoreSnapshot?.(transportCfg, snap.id);
-                if (!restored?.ok) {
-                  toast(t("settings.sync.importFail", { reason: restored?.reason || "restore" }), "error");
-                  return;
-                }
-                await pullNow?.("snapshot_restore");
-                closeModal();
-                render();
-                toast(t("settings.sync.snapshots.restoreDone", { revision: restored.revision }));
-              });
+              if (restoringSnapshot || !snap.id || !confirm(t("settings.sync.snapshots.restoreConfirm"))) return;
+              restoringSnapshot = true;
+              try {
+                await runWithButtonState(btn, t("settings.sync.state.syncing"), async () => {
+                  const restored = await httpRestoreSnapshot?.(transportCfg, snap.id);
+                  if (!restored?.ok) {
+                    toast(t("settings.sync.importFail", { reason: restored?.reason || "restore" }), "error");
+                    return;
+                  }
+                  const pullRes = await pullNow?.("snapshot_restore");
+                  if (pullRes?.reason === "doc_conflict") {
+                    openSyncConflictModal();
+                    void refreshSyncStatusLine();
+                    return;
+                  }
+                  if (pullRes && pullRes.ok === false) {
+                    toast(t("settings.sync.importFail", { reason: pullRes.reason || "pull" }), "error");
+                    void refreshSyncStatusLine();
+                    return;
+                  }
+                  closeModal();
+                  render();
+                  toast(t("settings.sync.snapshots.restoreDone", { revision: restored.revision }));
+                });
+              } finally {
+                restoringSnapshot = false;
+              }
             });
             row.append(name, seen, btn);
             container.appendChild(row);

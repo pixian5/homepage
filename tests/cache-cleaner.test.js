@@ -11,6 +11,8 @@ describe("cache-cleaner", () => {
       nodes: {
         b1: { id: "b1", type: "item", url: "https://example.com/1" },
         b2: { id: "b2", type: "item", url: "https://example.com/2" },
+        b_deleted: { id: "b_deleted", type: "item", url: "https://example.com/deleted", deletedAt: 1000 },
+        b_purged: { id: "b_purged", type: "item", url: "https://example.com/purged", purgedAt: 2000 },
         f1: { id: "f1", type: "folder", title: "文件夹" },
         b_invalid: { id: "b_invalid", type: "item", url: "" },
       },

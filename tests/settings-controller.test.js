@@ -416,20 +416,36 @@ describe("settings-controller", () => {
     assert.equal(h.calls.toasts.at(-1)?.msg, "settings.saved");
   });
 
-  it("switches language, persists, and re-renders modal when open", async () => {
+  it("switches language, persists pending form edits without leaking timers, and handles persist failure", async () => {
     const h = createHarness();
     h.ctl.openSettingsModal();
     const initialMarkup = h.calls.openModalHtml;
     h.calls.openModalHtml = "";
+
+    // 修改字号并触发防抖输入（尚未落盘），随后立即切换语言
+    h.$("settingFontSize").value = "21";
+    await h.$("settingFontSize").dispatch("input");
+    assert.ok(h.state.settingsSaveTimer);
 
     h.$("settingLanguage").value = "en";
     await h.$("settingLanguage").dispatch("change");
 
     assert.equal(initialMarkup.length > 0, true);
     assert.equal(h.getData().settings.language, "en");
+    assert.equal(h.getData().settings.fontSize, 21, "切换语言时应合并保存未落盘的表单项");
+    assert.equal(h.state.settingsSaveTimer, null, "切换语言与重建弹窗前必须清理残留防抖定时器");
     assert.equal(h.calls.appliesStaticI18n, 1);
     assert.equal(h.calls.persists, 1);
     assert.ok(h.calls.openModalHtml.length > 0);
+
+    // 写盘失败时提示 error.saveQuota，不关闭弹窗且不误报 settings.saved
+    h.setPersistResult({ ok: false, err: "quota" });
+    h.calls.closed = 0;
+    const prevToasts = h.calls.toasts.length;
+    const failRes = await h.ctl.saveNow({ close: true, toastOnSave: true });
+    assert.equal(failRes?.ok, false);
+    assert.equal(h.calls.closed, 0);
+    assert.deepEqual(h.calls.toasts.slice(prevToasts), [{ msg: "error.saveQuota", type: "error" }]);
     clearPendingSaveTimer(h);
   });
 

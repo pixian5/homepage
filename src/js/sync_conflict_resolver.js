@@ -16,6 +16,9 @@ var HomepageSyncConflictResolver = (() => {
       readRemoteSyncDocument,
       writeRemoteSyncDocument,
       applyConflictLocalState,
+      saveLocal,
+      clearOutboxSuccess,
+      confirmRemoteRevision,
       pushNowImpl,
       isContentEqualToRemote,
       getE2eeConfig,
@@ -85,10 +88,16 @@ var HomepageSyncConflictResolver = (() => {
           const err = await writeRemoteSyncDocument(doc);
           if (err) {
             const errorCode = typeof err === "string" ? err : err?.code || "push_failed";
-            if (typeof err === "object" && err?.remote?.doc) {
-              setPendingConflictRemote(err.remote.doc);
-              status.conflictRemoteDocId = err.remote.doc.docId || status.conflictRemoteDocId;
+            if (errorCode === "device_retired") {
+              return { ok: false, reason: "device_retired" };
+            }
+            if (typeof err === "object") {
+              if (err?.remote?.doc) {
+                setPendingConflictRemote(err.remote.doc);
+                status.conflictRemoteDocId = err.remote.doc.docId || status.conflictRemoteDocId;
+              }
               if (err.etag) status.lastRemoteEtag = err.etag;
+              if (Number.isSafeInteger(err.epoch)) status.lastRemoteEpoch = err.epoch;
             }
             status.conflictLocalDocId = localDocId;
             status.status = "need_setup";
@@ -103,7 +112,29 @@ var HomepageSyncConflictResolver = (() => {
           status.lastRemoteRevision = doc.revision;
           status.status = "idle";
           status.lastError = "";
+          if (local && typeof local === "object") {
+            local._syncMeta = {
+              ...(local._syncMeta && typeof local._syncMeta === "object" ? local._syncMeta : {}),
+              docId: status.docId,
+              revision: doc.revision,
+              contentHash: doc.contentHash,
+              lastWriteSource: "sync_meta",
+            };
+            if (typeof saveLocal === "function") {
+              try {
+                await saveLocal(local);
+              } catch (e) {
+                console.warn("record conflict local revision failed", e);
+              }
+            }
+          }
+          if (typeof clearOutboxSuccess === "function") {
+            await clearOutboxSuccess();
+          }
           await saveState();
+          if (typeof confirmRemoteRevision === "function") {
+            await confirmRemoteRevision(doc.revision, deviceId);
+          }
           return { ok: true, choice: "local" };
         }
 
@@ -169,6 +200,13 @@ var HomepageSyncConflictResolver = (() => {
             isContentEqualToRemote(getData(), forceDoc, forceDoc.docId);
           if (!skipRedundantPush) {
             await pushNowImpl("resolve_remote");
+          } else {
+            if (typeof clearOutboxSuccess === "function") {
+              await clearOutboxSuccess();
+            }
+            if (typeof confirmRemoteRevision === "function") {
+              await confirmRemoteRevision(Number(forceDoc.revision) || 0, deviceId);
+            }
           }
           return { ok: true, choice: "remote" };
         }

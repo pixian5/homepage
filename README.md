@@ -4,9 +4,11 @@
 
 ## 当前开发进度
 
-当前产品版本 **27.5.6**。以下按 `git log` 倒序记录，版本号与各提交的 `VERSION` 字段逐一核对（提交标题里的「轮次」编号与产品版本号不同步，轮次编号已写在括号内）；有对应文档的给出链接，无文档的仅按提交标题概括并注明细节缺失。
+当前产品版本 **27.5.7**。以下按 `git log` 倒序记录，版本号与各提交的 `VERSION` 字段逐一核对（提交标题里的「轮次」编号与产品版本号不同步，轮次编号已写在括号内）；有对应文档的给出链接，无文档的仅按提交标题概括并注明细节缺失。
 
 项目已全面完成 Chrome / Firefox / Safari 三端适配、自建 HTTP 增量同步、ETag 并发合并、设备退役与 epoch 回收协议。
+
+- **27.5.7**：在 [popup.js](src/popup.js) 接入 `isStorageReadFailure` 禁止存储不可读时写回默认空数据覆写书签并引入 `popupActionInFlight` 防止连续双击重复保存；修复 [settings-controller.js](src/js/settings-controller.js) 切换语言漏保存未落盘表单、残留 `settingsSaveTimer` 及 `persistData()` 失败吞错问题；为 [sync_conflict_resolver.js](src/js/sync_conflict_resolver.js) 与 [sync_engine.js](src/js/sync_engine.js) 补齐冲突解决 `saveLocal`/`clearOutboxSuccess`/`confirmRemoteRevision` 与 `device_retired`/`epoch` 边界保护；加固 [sync-settings-panel.js](src/js/sync-settings-panel.js) 冲突模态框二次点击保护、设备列表请求序号去乱序与快照恢复拉取报错；完善 [icon-manager.js](src/js/icon-manager.js) `tryNext` 并发/`isStale` 竞态防线并在 [cache-cleaner.js](src/js/cache-cleaner.js) 排除墓碑书签；单测增至 735/735（177 suites），通过 `run-all-smoke.sh`（Chrome 159 / Firefox 162.0b4）与 4 套 Firefox 离线 E2E 全量验收（因 Safari 运行中仅完成三端打包），见[当前开发进度](docs/20261202-1339-当前开发进度-Gemini.md)。
 
 - **27.5.6**：加固 [modal-manager.js](src/js/modal-manager.js) `#btnSave` 并发重入锁、按钮禁用与异步图标读盘异常回滚；在 [data-utils.js](src/js/data-utils.js) 新增 collision-free 单调时钟 `createFolderNode` 并接入 [app-events-binder.js](src/js/app-events-binder.js) `#btnAddGroup` 与 [app.js](src/js/app.js) 拖卡建夹；修正 [drag-manager.js](src/js/drag-manager.js) `moveGroupBefore` 缺失目标索引 `-1` 误置首问题；在 [sw.js](src/sw.js) `PRECACHE_URLS` 补齐 `js/error-bootstrap.js` 并升级至 `homepage-pwa-v4`；为 [sync_engine.js](src/js/sync_engine.js) 412/重试路径抽出 `reconcileRemoteAfterFailure` 实现合并收敛短路并防止 `doc_conflict`/`device_retired` 误覆盖状态或入 outbox；在 [sync_bundle.js](src/js/sync_bundle.js) 拒绝 E2EE 密文信封与非法同步包并在 [import-export.js](src/js/import-export.js) 合并导入后保留本机 `docId`/`revision`/同步凭据；单测增至 732/732（177 suites），通过 `run-all-smoke.sh`（Chrome 159 / Firefox 162.0b4）与 4 套 Firefox 离线 E2E 全量验收（因 Safari 运行中仅完成三端打包），见[当前开发进度](docs/20261202-1316-当前开发进度-Gemini.md)。
 

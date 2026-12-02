@@ -464,4 +464,130 @@ describe("sync-settings-panel", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
+
+  it("drops stale refreshSyncDevices responses, keeps conflict buttons disabled after commit, and reports snapshot pull failure", async () => {
+    globalThis.document = { createElement: () => makeField() };
+    globalThis.confirm = () => true;
+
+    // 1. refreshSyncDevices 竞态：先发请求慢于后发请求时，旧响应不得覆盖新列表
+    const deviceFields = new Map();
+    const $dev = (id) => {
+      if (!deviceFields.has(id)) deviceFields.set(id, makeField());
+      return deviceFields.get(id);
+    };
+    let reqIdx = 0;
+    let releaseSlow = null;
+    const panelRace = createSyncSettingsPanel({
+      getData: () => ({ settings: { syncServerUrl: "http://127.0.0.1:8787", syncServerToken: "tok" } }),
+      ui: { $: $dev, html, t: (k) => k, toast: () => {}, openModal: () => {}, closeModal: () => {}, render: () => {} },
+      deps: {
+        normalizeSyncInterval: (v) => v || "5m",
+        syncBytesBudgetLevel: () => "green",
+        estimateSyncProjectionBytes: () => 0,
+        getOrCreateDeviceId: async () => "dev_local",
+        getSyncStatus: () => ({ status: "idle" }),
+        reloadSyncState: async () => ({ status: "idle" }),
+        httpGetDevices: async () => {
+          reqIdx += 1;
+          if (reqIdx === 1) {
+            return new Promise((resolve) => {
+              releaseSlow = () =>
+                resolve({
+                  ok: true,
+                  revision: 1,
+                  epoch: 0,
+                  reclaimCandidates: [],
+                  devices: [{ deviceId: "dev_stale_old", deviceName: "旧设备", lastSeenAt: 1, retiredAt: 0 }],
+                });
+            });
+          }
+          return {
+            ok: true,
+            revision: 2,
+            epoch: 0,
+            reclaimCandidates: [],
+            devices: [{ deviceId: "dev_fresh_new", deviceName: "新设备", lastSeenAt: 2, retiredAt: 0 }],
+          };
+        },
+        httpHealth: async () => ({ ok: true, body: {} }),
+      },
+    });
+    $dev("settingSyncServerUrl").value = "http://127.0.0.1:8787";
+    const slowRefresh = panelRace.refreshSyncDevices();
+    await new Promise((r) => setTimeout(r, 10));
+    await panelRace.refreshSyncDevices();
+    assert.equal($dev("syncDevicesList").children[0]?.dataset?.deviceId, "dev_fresh_new");
+    releaseSlow?.();
+    await slowRefresh;
+    assert.equal($dev("syncDevicesList").children[0]?.dataset?.deviceId, "dev_fresh_new", "旧请求不得覆盖新设备列表");
+
+    // 2. openSyncConflictModal 成功后按钮保持禁用且不重复提交；openSnapshotsModal 拉取失败提示 error 且不关窗
+    let resolveCalls = 0;
+    let closeCalls = 0;
+    let snapRestoreCalls = 0;
+    const modalToasts = [];
+    const modalFields = new Map();
+    const $m = (id) => {
+      if (!modalFields.has(id)) modalFields.set(id, makeField());
+      return modalFields.get(id);
+    };
+    const panelModal = createSyncSettingsPanel({
+      getData: () => ({ settings: { syncServerUrl: "http://127.0.0.1:8787", syncServerToken: "tok" } }),
+      ui: {
+        $: $m,
+        html,
+        t: (k, v) => (v ? `${k}:${JSON.stringify(v)}` : k),
+        toast: (msg, type = "success") => modalToasts.push({ msg, type }),
+        openModal: () => {},
+        closeModal: () => {
+          closeCalls += 1;
+        },
+        runWithButtonState: async (_b, _l, fn) => fn(),
+        render: () => {},
+        processPendingIconFetches: () => {},
+      },
+      deps: {
+        normalizeSyncInterval: (v) => v || "5m",
+        syncBytesBudgetLevel: () => "green",
+        estimateSyncProjectionBytes: () => 0,
+        getOrCreateDeviceId: async () => "dev_local",
+        getSyncStatus: () => ({ status: "need_setup" }),
+        getPendingConflict: () => ({ localDocId: "doc_1", remoteDocId: "doc_2" }),
+        reloadSyncState: async () => ({ status: "need_setup" }),
+        resolveDocConflict: async () => {
+          resolveCalls += 1;
+          return { ok: true };
+        },
+        pullNow: async () => ({ ok: false, reason: "e2ee_decrypt_failed" }),
+        httpGetSnapshots: async () => ({
+          ok: true,
+          snapshots: [
+            { id: "snap_a", revision: 5, bytes: 100, encrypted: true, createdAt: 1000 },
+            { id: "snap_b", revision: 6, bytes: 120, encrypted: true, createdAt: 2000 },
+          ],
+        }),
+        httpRestoreSnapshot: async () => {
+          snapRestoreCalls += 1;
+          return { ok: true, revision: 7 };
+        },
+      },
+    });
+    panelModal.openSyncConflictModal();
+    await $m("btnConflictMerge").click();
+    assert.equal($m("btnConflictMerge").disabled, true, "冲突提交成功后关闭阶段应保持禁用");
+    await $m("btnConflictLocal").click();
+    assert.equal(resolveCalls, 1);
+
+    $m("settingSyncServerUrl").value = "http://127.0.0.1:8787";
+    panelModal.bindButtons();
+    await $m("btnSyncSnapshots").click();
+    const row0 = $m("syncSnapshotsList").children[0];
+    const rowBtn0 = row0.children[2];
+    const closeBefore = closeCalls;
+    await rowBtn0.click();
+    assert.equal(snapRestoreCalls, 1);
+    assert.equal(closeCalls, closeBefore, "拉取失败时不得关闭快照弹窗");
+    assert.equal(modalToasts.at(-1).type, "error");
+    assert.match(modalToasts.at(-1).msg, /e2ee_decrypt_failed/);
+  });
 });

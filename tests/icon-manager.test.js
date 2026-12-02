@@ -12,7 +12,7 @@ import { after, before, describe, it } from "node:test";
 
 import { createIconManager, shouldRetryFailedIcon } from "../src/js/icon-manager.js";
 import { getSiteKey } from "../src/js/icons.js";
-import { loadIconCache } from "../src/js/storage.js";
+import { loadIconCache, saveIconCache } from "../src/js/storage.js";
 
 // ---- 最小 DOM / Canvas / fetch mock（Node 测试环境无浏览器 API）----
 const realDocument = globalThis.document;
@@ -524,6 +524,96 @@ describe("createIconManager", () => {
       await pending;
       assert.equal(calls.persist, 0, "iconPending 已清除后不再重复触发 persistData");
     } finally {
+      if (realImage === undefined) delete globalThis.Image;
+      else globalThis.Image = realImage;
+    }
+  });
+
+  it("bindTileIcon prevents overlapping tryNext switches, honors staleness, and clears handlers for dataURLs", async () => {
+    const REMOTE = "https://stale-race.example/favicon.ico";
+    const CACHED_DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
+    const SITE_KEY = getSiteKey("https://stale-race.example/");
+    stubIconStorage({ homepage_icon_cache: { "https://stale-race.example/": { url: REMOTE, ts: Date.now() } } });
+    const memCache = await loadIconCache();
+    memCache["https://stale-race.example/"] = { url: REMOTE, ts: Date.now() };
+    if (SITE_KEY) delete memCache[SITE_KEY];
+    const realImage = globalThis.Image;
+    let probeCalls = 0;
+    let releaseProbe = null;
+    let probeGate = new Promise((resolve) => {
+      releaseProbe = resolve;
+    });
+    globalThis.Image = class MockImage {
+      set src(_url) {
+        probeCalls += 1;
+        void probeGate.then(() => this.onload?.());
+      }
+      get naturalWidth() {
+        return 32;
+      }
+      get naturalHeight() {
+        return 32;
+      }
+    };
+    const origFetch = globalThis.fetch;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    globalThis.fetch = async (url) => {
+      if (String(url) === REMOTE) throw new Error("skip_migrate");
+      return {
+        ok: true,
+        headers: { get: () => "image/png" },
+        blob: async () => new Blob([pngBytes], { type: "image/png" }),
+      };
+    };
+
+    try {
+      const { manager } = makeManager();
+      let stale = false;
+      const img = { src: "", isConnected: true, naturalWidth: 8, naturalHeight: 8, onload: null, onerror: null };
+      manager.bindTileIcon(
+        img,
+        { id: "n_race", type: "item", title: "Race", url: "https://stale-race.example/", iconType: "auto" },
+        { isStale: () => stale },
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(img.src, REMOTE);
+
+      // 并发触发 onerror 与 onload：switching 锁应只发起 1 轮候选探测
+      const p1 = img.onerror?.();
+      img.onload?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(probeCalls, 1);
+
+      // 切换期间批次过期：探测完成后不得再回写 img.src
+      stale = true;
+      releaseProbe();
+      await p1;
+      assert.equal(img.src, REMOTE, "批次过期后不得改写 img.src");
+
+      // 新鲜批次切到 dataURL：必须清空 onload 与 onerror
+      probeCalls = 0;
+      probeGate = Promise.resolve();
+      memCache["https://stale-race.example/"] = { url: REMOTE, ts: Date.now() };
+      if (SITE_KEY) delete memCache[SITE_KEY];
+      const freshImg = { src: "", isConnected: true, naturalWidth: 8, naturalHeight: 8, onload: null, onerror: null };
+      manager.bindTileIcon(
+        freshImg,
+        { id: "n_fresh", type: "item", title: "Fresh", url: "https://stale-race.example/", iconType: "auto" },
+        { isStale: () => false },
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      if (freshImg.src !== CACHED_DATA_URL) {
+        await freshImg.onerror?.();
+      }
+      assert.equal(freshImg.src, CACHED_DATA_URL);
+      assert.equal(freshImg.onerror, null);
+      assert.equal(freshImg.onload, null);
+    } finally {
+      releaseProbe?.();
+      delete memCache["https://stale-race.example/"];
+      if (SITE_KEY) delete memCache[SITE_KEY];
+      await saveIconCache(memCache).catch(() => {});
+      globalThis.fetch = origFetch;
       if (realImage === undefined) delete globalThis.Image;
       else globalThis.Image = realImage;
     }

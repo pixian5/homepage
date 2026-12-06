@@ -441,6 +441,30 @@ describe("storage", async () => {
     assert.equal(stored[key]["https://example.com/"].failed, true);
   });
 
+  it("loadIconCache does not poison memory cache when storage read fails", async () => {
+    const freshStorage = await import(`../src/js/storage.js?icon_read_fail=${Date.now()}`);
+    const origGet = global.chrome.storage.local.get;
+    stored.homepage_icon_cache = {
+      "https://ok.example/": { dataUrl: "data:image/png;base64,okicon", ts: 12345 },
+    };
+    try {
+      global.chrome.storage.local.get = (_key, cb) => {
+        lastError = { message: "transient_read_error" };
+        cb?.({});
+        lastError = null;
+        return Promise.resolve();
+      };
+      const failed = await freshStorage.loadIconCache();
+      assert.deepEqual(failed, {});
+
+      global.chrome.storage.local.get = origGet;
+      const recovered = await freshStorage.loadIconCache();
+      assert.equal(recovered["https://ok.example/"].dataUrl, "data:image/png;base64,okicon");
+    } finally {
+      global.chrome.storage.local.get = origGet;
+    }
+  });
+
   it("saveData rolls back all in-memory trims when every quota retry fails", async () => {
     const data = defaultData();
     data.lastUpdated = 9000;

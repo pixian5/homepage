@@ -177,6 +177,31 @@ describe("node-ops-manager delete & undo", () => {
     assert.equal(manager.undoDelete(), false);
   });
 
+  it("consecutive deletions clear previous undo timer so newer deletion gets full undo window", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { manager, data } = setup({ undoTimeoutMs: 100 });
+    manager.deleteNodes(["itm_1"]);
+    const firstEntry = manager.getPendingDeletion();
+    assert.ok(firstEntry);
+
+    t.mock.timers.tick(60);
+    manager.deleteNodes(["itm_2"]);
+    const secondEntry = manager.getPendingDeletion();
+    assert.notEqual(secondEntry, firstEntry);
+
+    // 跨越首次删除的 100ms 期限后，第二次删除（仅经过 45ms）仍必须可撤销
+    t.mock.timers.tick(45);
+    assert.equal(manager.getPendingDeletion(), secondEntry, "旧定时器不得误清空新撤销窗口");
+    assert.equal(manager.undoDelete(), true);
+    assert.ok("itm_2" in data.nodes, "第二次删除的节点可完整撤销");
+    assert.ok(!("itm_1" in data.nodes), "首次删除仍保持已删除状态");
+
+    // 超过第二次删除的 100ms 期限（即使此前未撤销或再删一次）后正常过期
+    manager.deleteNodes(["itm_3"]);
+    t.mock.timers.tick(100);
+    assert.equal(manager.getPendingDeletion(), null);
+  });
+
   it("refuses deletion in the read-only recent group", () => {
     const { manager, data, calls } = setup({ activeGroupId: "__recent__" });
     manager.deleteNodes(["itm_1"]);

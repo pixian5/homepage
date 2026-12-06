@@ -246,14 +246,15 @@ var HomepageNodeOpsManager = (() => {
       }
       dedupeData(data);
 
-      pendingDeletion = { deletedNodes, placements, ids: [...expanded], timer: null };
+      if (pendingDeletion?.timer) clearTimeout(pendingDeletion.timer);
+      const deletionEntry = { deletedNodes, placements, ids: [...expanded], timer: null };
+      pendingDeletion = deletionEntry;
       queuePersist();
       render();
 
       toast(t("delete.deletedCount", { count: expanded.size }), t("delete.undo"), () => undoDelete());
-      if (pendingDeletion.timer) clearTimeout(pendingDeletion.timer);
-      pendingDeletion.timer = setTimeout(() => {
-        pendingDeletion = null;
+      deletionEntry.timer = setTimeout(() => {
+        if (pendingDeletion === deletionEntry) pendingDeletion = null;
       }, undoTimeoutMs);
     }
 

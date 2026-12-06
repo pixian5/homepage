@@ -189,6 +189,9 @@ var HomepageGridRenderer = (() => {
      */
     async function renderGrid() {
       const seq = ++renderSeq;
+      // 先异步预加载图标缓存并在清屏前检验批次序号，防止并发重绘或切换文件夹时清空底层网格
+      const iconCache = await deps.loadIconCache();
+      if (seq !== renderSeq) return;
       const elements = deps.getElements();
       const { openFolderId } = deps.getState();
       const grid = openFolderId ? elements.folderGrid : elements.grid;
@@ -242,9 +245,6 @@ var HomepageGridRenderer = (() => {
       grid.style.setProperty("--tile-pad", tilePad);
       grid.style.setProperty("--tile-gap", tileGap);
       grid.style.gridTemplateColumns = `repeat(${columns}, minmax(${tileSize}px, 1fr))`;
-
-      // 预加载图标缓存，避免每个 tile 都独立读存储
-      const iconCache = await deps.loadIconCache();
 
       for (const [idx, node] of nodes.entries()) {
         if (seq !== renderSeq) return;

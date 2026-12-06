@@ -88,6 +88,7 @@ function setup({
   recentItems = [],
   emptyHintDisabled = false,
   historyStatus = "ok",
+  loadIconCache = async () => ({ cached: true }),
 } = {}) {
   const state = { activeGroupId, openFolderId };
   const data = {
@@ -155,7 +156,7 @@ function setup({
     getState: () => state,
     getCurrentNodes: () => groupNodes.map((id) => nodes[id]).filter(Boolean),
     getRecentItems: () => recentItems,
-    loadIconCache: async () => ({ cached: true }),
+    loadIconCache,
     ...managers,
     openFolder: (id) => calls.openedFolders.push(id),
     openUrl: (url) => calls.openUrls.push(url),
@@ -174,6 +175,7 @@ function setup({
   return {
     renderer,
     elements,
+    state,
     emptyState: elements.emptyState,
     calls,
     data,
@@ -298,6 +300,38 @@ describe("grid-renderer renderGrid", () => {
     const second = renderer.renderGrid();
     await Promise.all([first, second]);
     assert.equal(elements.grid.children.length, 3, "旧批次中断，只有最新批次的结果");
+  });
+
+  it("does not clear main grid when a concurrent render switches into a folder", async () => {
+    let callCount = 0;
+    let releaseFirst;
+    const { renderer, elements, state } = setup({
+      nodes: NODES,
+      groupNodes: ["itm_a", "fld_x", "itm_sel"],
+      loadIconCache: async () => {
+        callCount += 1;
+        if (callCount === 2) {
+          await new Promise((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return { cached: true };
+      },
+    });
+    await renderer.renderGrid();
+    assert.equal(elements.grid.children.length, 3);
+
+    // 第一次根网格异步重绘在加载图标缓存期间，用户立即打开文件夹触发第二次 renderGrid
+    const staleRootRender = renderer.renderGrid();
+    await Promise.resolve();
+    state.openFolderId = "fld_x";
+    const folderRender = renderer.renderGrid();
+    await folderRender;
+    releaseFirst();
+    await staleRootRender;
+
+    assert.equal(elements.grid.children.length, 3, "过期主网格重绘中止时不得清空已渲染的底层网格");
+    assert.equal(elements.folderGrid.children.length, 3);
   });
 });
 

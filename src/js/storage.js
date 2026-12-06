@@ -577,7 +577,9 @@ export async function loadIconCache() {
   const local = storageArea(false);
   if (!api && !local) return {};
   const got = await storageGetLocal(local, ICON_CACHE_KEY);
-  const raw = got?.ok && got.value && typeof got.value === "object" ? got.value : {};
+  // 存储临时读取失败时不污染内存缓存，避免后续写入覆盖磁盘已有图标
+  if (!got?.ok) return {};
+  const raw = got.value && typeof got.value === "object" ? got.value : {};
   const normalized = {};
   for (const [key, value] of Object.entries(raw)) {
     normalized[key] = normalizeIconCacheEntry(value);

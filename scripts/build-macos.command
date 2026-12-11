@@ -50,9 +50,14 @@ SAFARI_STORAGE_SNAPSHOT="$({
 echo "[build] Safari storage snapshot: ${SAFARI_STORAGE_SNAPSHOT}"
 
 if [[ -f "${ROOT_DIR}/logo.png" ]]; then
-  echo "[build] Found logo.png, generating extension icons..."
+  # 只为缺失的尺寸生成图标，避免构建把仓库里已优化好的图标覆盖回 logo.png 缩放版
   for size in 16 32 48 128; do
-    sips -z "${size}" "${size}" "${ROOT_DIR}/logo.png" --out "${SRC_DIR}/assets/icon-${size}.png" >/dev/null
+    icon_path="${SRC_DIR}/assets/icon-${size}.png"
+    if [[ -f "$icon_path" ]]; then
+      continue
+    fi
+    echo "[build] Generating missing icon: $(basename "$icon_path")"
+    sips -z "${size}" "${size}" "${ROOT_DIR}/logo.png" --out "$icon_path" >/dev/null
   done
 fi
 

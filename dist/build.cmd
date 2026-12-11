@@ -19,6 +19,8 @@ if exist "%ROOT%\logo.png" (
     "$src=[System.Drawing.Image]::FromFile($logo);" ^
     "try {" ^
     "  foreach($size in $sizes){" ^
+    "    $out=Join-Path $assets ('icon-' + $size + '.png');" ^
+    "    if (Test-Path -LiteralPath $out) { continue }" ^
     "    $bmp=New-Object System.Drawing.Bitmap $size,$size;" ^
     "    $gfx=[System.Drawing.Graphics]::FromImage($bmp);" ^
     "    try {" ^
@@ -33,7 +35,6 @@ if exist "%ROOT%\logo.png" (
     "      $x=[int][Math]::Floor(($size - $w) / 2);" ^
     "      $y=[int][Math]::Floor(($size - $h) / 2);" ^
     "      $gfx.DrawImage($src, $x, $y, $w, $h);" ^
-    "      $out=Join-Path $assets ('icon-' + $size + '.png');" ^
     "      $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png);" ^
     "    } finally { $gfx.Dispose(); $bmp.Dispose(); }" ^
     "  }" ^

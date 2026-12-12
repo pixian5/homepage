@@ -28,6 +28,8 @@
   };
   const report = { phase: config.phase };
   try {
+    // 多个启动事件可能创建测试页，由后台为本次启动分配唯一执行资格。
+    if (!(await api.runtime.sendMessage({ type: "homepage-persistence-claim" }))) return;
     // newtab.html 的入口脚本被替换成了本运行器，这里动态加载真正的应用脚本
     await new Promise((resolve, reject) => {
       const script = document.createElement("script");

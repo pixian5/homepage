@@ -68,6 +68,14 @@ async function prepareRunner(phase, payload = {}) {
     path.join(extension, "js/persist-open.js"),
     [
       "const api = globalThis.browser || chrome;",
+      // 安装、启动和新标签页覆盖都可能打开测试页，每次浏览器启动仅允许一个页面执行。
+      "let runnerClaimed = false;",
+      "api.runtime.onMessage.addListener((message) => {",
+      '  if (message?.type !== "homepage-persistence-claim") return undefined;',
+      "  const granted = !runnerClaimed;",
+      "  runnerClaimed = true;",
+      "  return Promise.resolve(granted);",
+      "});",
       'const open = () => api.tabs.create({ url: "newtab.html" });',
       "api.runtime.onInstalled.addListener(open);",
       "api.runtime.onStartup.addListener(open);",
@@ -204,6 +212,8 @@ try {
   };
   console.log("\n=== 汇总 ===");
   console.log(JSON.stringify(summary, null, 2));
+  // 干净的持续集成检出不会包含被忽略的日志目录。
+  await mkdir(path.join(root, "logs"), { recursive: true });
   await writeFile(
     path.join(root, "logs", "firefox-persistence-summary.json"),
     JSON.stringify({ at: new Date().toISOString(), summary, results }, null, 2),

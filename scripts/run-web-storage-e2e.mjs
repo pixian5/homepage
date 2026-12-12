@@ -83,6 +83,8 @@ try {
       "--no-default-browser-check",
       "--disable-background-networking",
       "--disable-extensions",
+      // 托管 Linux 测试只打开回环地址上的回归页面，沿用冒烟测试的启动参数。
+      ...(process.platform === "linux" && process.env.WEB_E2E_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
       `--user-data-dir=${profile}`,
       url,
     ],
@@ -90,11 +92,15 @@ try {
   );
   trackChildShutdown(child);
   const capture = (chunk) => {
-    output = (output + chunk.toString()).slice(-2500);
+    // 保留启动日志的开头，浏览器崩溃时首条错误通常比末尾堆栈更有用。
+    output = (output + chunk.toString()).slice(0, 6000);
   };
   child.stdout.on("data", capture);
   child.stderr.on("data", capture);
   child.once("error", (error) => resolveReport({ ok: false, error: error.message }));
+  child.once("close", (code, signal) => {
+    resolveReport({ ok: false, error: `浏览器在返回报告前退出（${signal ?? code}）\n${output}` });
+  });
   timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 30000);
   const result = await report;
   assert.equal(result.ok, true, JSON.stringify(result));

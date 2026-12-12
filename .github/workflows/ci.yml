@@ -95,6 +95,7 @@ jobs:
       - name: Run cross-page web storage regression
         env:
           WEB_E2E_BINARY: ${{ steps.chrome.outputs.chrome-path }}
+          WEB_E2E_NO_SANDBOX: "1"
         run: npm run test:web-storage
 
       # Firefox：必须用开发者版/Nightly。测试脚本通过 xpinstall.signatures.required=false

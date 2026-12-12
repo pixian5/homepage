@@ -11,7 +11,7 @@ import { toSyncDocument } from "../src/js/sync_projection.js";
 import { html, rawHtml, runWithButtonState } from "../src/js/ui-utils.js";
 
 const realDocument = globalThis.document;
-const realClipboardDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+const realNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
 function makeDomHarness() {
   const fields = new Map();
@@ -69,11 +69,11 @@ function setupImportExport({ data, syncDocId = "doc_active_sync", platform = "fi
       remove() {},
     }),
   };
-  Object.defineProperty(globalThis.navigator, "clipboard", {
+  // 在纯 Node.js 中显式提供浏览器剪贴板替身。
+  Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
-      writeText: writeTextImpl || (async () => {}),
-      readText: async () => "",
+      clipboard: { writeText: writeTextImpl || (async () => {}), readText: async () => "" },
     },
   });
 
@@ -154,7 +154,8 @@ function setupImportExport({ data, syncDocId = "doc_active_sync", platform = "fi
 afterEach(() => {
   if (realDocument === undefined) delete globalThis.document;
   else globalThis.document = realDocument;
-  if (realClipboardDesc) Object.defineProperty(globalThis.navigator, "clipboard", realClipboardDesc);
+  if (realNavigator) Object.defineProperty(globalThis, "navigator", realNavigator);
+  else delete globalThis.navigator;
 });
 
 describe("import-export sync secret hygiene & bundle metadata", () => {

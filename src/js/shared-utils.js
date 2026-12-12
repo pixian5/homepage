@@ -49,10 +49,11 @@ export function detectSystemLanguage() {
  */
 export function detectBrowserLanguage(supportedLanguages) {
   const api = getChromeApi();
+  const browserNavigator = globalThis.navigator;
   const candidates = [
     api?.i18n?.getUILanguage?.(),
-    navigator?.language,
-    ...(Array.isArray(navigator?.languages) ? navigator.languages : []),
+    browserNavigator?.language,
+    ...(Array.isArray(browserNavigator?.languages) ? browserNavigator.languages : []),
   ];
   for (const candidate of candidates) {
     const normalized = normalizeLanguage(candidate);

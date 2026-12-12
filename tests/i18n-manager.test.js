@@ -111,6 +111,13 @@ function setup({ language = "", activeGroupId = "grp_all", navigatorLanguages = 
 }
 
 describe("i18n-manager language", () => {
+  it("没有浏览器全局对象时仍可回退到默认语言", async (t) => {
+    delete globalThis.navigator;
+    t.mock.method(Intl, "DateTimeFormat", () => ({ resolvedOptions: () => ({ locale: "xx-XX" }) }));
+    const { detectPreferredLanguage } = await import("../src/js/shared-utils.js");
+    assert.equal(detectPreferredLanguage(), "zh-CN");
+  });
+
   it("prefers the stored language and falls back to browser detection", async (t) => {
     t.mock.method(Intl, "DateTimeFormat", () => ({ resolvedOptions: () => ({ locale: "xx-XX" }) }));
     const zh = setup({ language: "zh-CN" });

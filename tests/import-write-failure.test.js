@@ -56,10 +56,10 @@ async function exercise(format, failure) {
   };
   incoming.groups[0].nodes = ["fresh"];
   const bundle = exportSyncBundle(incoming, { deviceId: "fixture", docId: "fixture-doc" });
-  const oldClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-  Object.defineProperty(navigator, "clipboard", {
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
     configurable: true,
-    value: { readText: async () => JSON.stringify(bundle) },
+    value: { clipboard: { readText: async () => JSON.stringify(bundle) } },
   });
   const ctl = createImportExport(
     {
@@ -179,8 +179,8 @@ async function exercise(format, failure) {
     assert.equal(effects.render, 1);
     assert.ok(effects.notices.some((entry) => entry.type === "success"));
   } finally {
-    if (oldClipboard) Object.defineProperty(navigator, "clipboard", oldClipboard);
-    else delete navigator.clipboard;
+    if (oldNavigator) Object.defineProperty(globalThis, "navigator", oldNavigator);
+    else delete globalThis.navigator;
   }
 }
 for (const format of formats) {

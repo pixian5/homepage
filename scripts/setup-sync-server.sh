@@ -19,7 +19,7 @@ usage() {
 用法：sudo scripts/setup-sync-server.sh [选项]
 
 选项：
-  --token TOKEN       设置 Bearer Token；也可使用 SYNC_TOKEN，首次默认 9
+  --token TOKEN       设置 Bearer Token；也可使用 SYNC_TOKEN，首次缺省时随机生成
   --port PORT         Node 内部端口，默认 8787
   --install-dir DIR  服务代码目录，默认 /opt/homepage-sync
   --data-dir DIR     JSON 数据目录，默认 /var/lib/homepage-sync
@@ -106,7 +106,9 @@ if [[ -z "$TOKEN" && -r "$ENV_FILE" ]]; then
 fi
 
 if [[ -z "$TOKEN" ]]; then
-  TOKEN="9"
+  # 使用 Node 标准库生成 256 位随机令牌，避免新安装共享可猜测的默认值。
+  command -v node >/dev/null 2>&1 || die "生成令牌需要 Node.js，请安装或使用 --token 显式指定"
+  TOKEN="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
 fi
 
 if ((DRY_RUN)); then

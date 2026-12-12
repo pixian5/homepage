@@ -356,10 +356,13 @@ async function fallbackSyncToLocal(data, prevLastUpdated, prevSyncEnabled, senti
 export async function saveData(data, useSync = false, options = {}) {
   if (isStorageReadFailure(data)) return "storage_read_failed";
   if (useSync) return withHomepageDataLock(() => saveDataToArea(data, true));
+  // 同步合并会创建新对象，继承原页面的磁盘基线，并在等待写锁前固定它。
+  const source = options.baselineSource;
+  const inheritedBaseline = source ? deepClone(homepageReadBaselines.get(source) || source) : null;
   return withHomepageDataLock(async () => {
     const area = storageArea(false);
     if (!area) return "no_api";
-    const baseline = homepageReadBaselines.get(data);
+    const baseline = inheritedBaseline || homepageReadBaselines.get(data);
     const snapshot = deepClone(data);
     let candidate = deepClone(snapshot);
     let rebased = false;

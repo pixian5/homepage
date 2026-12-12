@@ -92,6 +92,34 @@ it("同一基线同时提交的两份副本串行合并，互不覆盖", async (
   assert.deepEqual(new Set(store.read().groups[0].nodes), new Set(["a", "a1", "b1"]));
 });
 
+it("同一对象排队保存时使用最新完成的读取基线", async () => {
+  const store = mockStorage();
+  const data = await loadDataFromArea();
+  let finishFirst;
+  const firstWrite = new Promise((resolve) => {
+    finishFirst = resolve;
+  });
+  let enteredFirst;
+  const firstEntered = new Promise((resolve) => {
+    enteredFirst = resolve;
+  });
+  let writes = 0;
+  store.duringWrite(async () => {
+    if (++writes === 1) {
+      enteredFirst();
+      await firstWrite;
+    }
+  });
+  data.nodes.a.title = "第一次保存";
+  const first = saveData(data);
+  await firstEntered;
+  data.nodes.a.title = "A";
+  const second = saveData(data);
+  finishFirst();
+  assert.deepEqual(await Promise.all([first, second]), [null, null]);
+  assert.equal(store.read().nodes.a.title, "A");
+});
+
 it("删除节点不能被另一页的旧列表复活，且两页删除的墓碑都保留", async () => {
   const initial = fixture();
   add(initial, "b");

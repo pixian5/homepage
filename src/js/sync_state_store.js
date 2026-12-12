@@ -14,7 +14,7 @@ import {
   SYNC_OUTBOX_TARGET,
   upsertSyncOutbox,
 } from "./sync_outbox.js";
-import { SYNC_OUTBOX_MAX_ATTEMPTS, SYNC_STATE_KEY } from "./sync_policy.js";
+import { SYNC_E2EE_ROTATION_KEY, SYNC_OUTBOX_MAX_ATTEMPTS, SYNC_STATE_KEY } from "./sync_policy.js";
 
 var HomepageSyncStateStore = (() => {
   function areaLocal() {
@@ -89,6 +89,35 @@ var HomepageSyncStateStore = (() => {
     return normalizeSyncOutbox(got.value?.[SYNC_OUTBOX_KEY]);
   }
 
+  // 轮换日志独立于主页导出和同步投影，云端提交前先保存恢复所需的口令。
+  async function readPassphraseRotationRecord() {
+    const got = await syncStorageGetKeys(areaLocal(), [SYNC_E2EE_ROTATION_KEY]);
+    if (!got.ok) return { ok: false, error: got.error };
+    const record = got.value?.[SYNC_E2EE_ROTATION_KEY];
+    if (!record) return { ok: true, record: null };
+    if (
+      record.version !== 1 ||
+      typeof record.serverUrl !== "string" ||
+      !record.serverUrl ||
+      typeof record.docId !== "string" ||
+      !record.docId ||
+      typeof record.oldPassphrase !== "string" ||
+      !record.oldPassphrase ||
+      typeof record.newPassphrase !== "string" ||
+      !record.newPassphrase
+    )
+      return { ok: false, error: "invalid_rotation_record" };
+    return { ok: true, record };
+  }
+
+  async function writePassphraseRotationRecord(record) {
+    return syncStorageSetObj(areaLocal(), { [SYNC_E2EE_ROTATION_KEY]: record });
+  }
+
+  async function clearPassphraseRotationRecord() {
+    return syncStorageSetObj(areaLocal(), { [SYNC_E2EE_ROTATION_KEY]: null });
+  }
+
   async function enqueueOutboxRecord(doc, error) {
     const local = areaLocal();
     if (!local) return;
@@ -133,6 +162,9 @@ var HomepageSyncStateStore = (() => {
     readSyncStateAndCleanOutbox,
     writeSyncStateRecord,
     readOutboxItems,
+    readPassphraseRotationRecord,
+    writePassphraseRotationRecord,
+    clearPassphraseRotationRecord,
     enqueueOutboxRecord,
     clearOutboxRecord,
     readPendingOutboxItem,
@@ -146,6 +178,9 @@ export const readOutboxSummary = HomepageSyncStateStore.readOutboxSummary;
 export const readSyncStateAndCleanOutbox = HomepageSyncStateStore.readSyncStateAndCleanOutbox;
 export const writeSyncStateRecord = HomepageSyncStateStore.writeSyncStateRecord;
 export const readOutboxItems = HomepageSyncStateStore.readOutboxItems;
+export const readPassphraseRotationRecord = HomepageSyncStateStore.readPassphraseRotationRecord;
+export const writePassphraseRotationRecord = HomepageSyncStateStore.writePassphraseRotationRecord;
+export const clearPassphraseRotationRecord = HomepageSyncStateStore.clearPassphraseRotationRecord;
 export const enqueueOutboxRecord = HomepageSyncStateStore.enqueueOutboxRecord;
 export const clearOutboxRecord = HomepageSyncStateStore.clearOutboxRecord;
 export const readPendingOutboxItem = HomepageSyncStateStore.readPendingOutboxItem;

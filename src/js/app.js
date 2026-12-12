@@ -1079,11 +1079,11 @@ async function init() {
     setData: (next) => {
       data = next;
     },
-    saveLocal: async (next) => {
+    saveLocal: async (next, options) => {
       pruneSyncTombstones(next);
       persistenceCoordinator?.setSuppressStorageUntil?.(Date.now() + STORAGE_SUPPRESS_MS * 4);
       try {
-        return await saveData(next, false);
+        return await saveData(next, false, options);
       } finally {
         persistenceCoordinator?.setSuppressStorageUntil?.(Date.now() + STORAGE_SUPPRESS_MS * 4);
       }

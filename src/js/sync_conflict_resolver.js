@@ -199,7 +199,8 @@ var HomepageSyncConflictResolver = (() => {
             !getE2eeConfig?.()?.enabled &&
             isContentEqualToRemote(getData(), forceDoc, forceDoc.docId);
           if (!skipRedundantPush) {
-            await pushNowImpl("resolve_remote");
+            const pushed = await pushNowImpl("resolve_remote");
+            if (!pushed?.ok) return { ...pushed, ok: false, choice: "remote", localCommitted: true };
           } else {
             if (typeof clearOutboxSuccess === "function") {
               await clearOutboxSuccess();
@@ -224,7 +225,8 @@ var HomepageSyncConflictResolver = (() => {
         status.lastError = "";
         status.lastPullAt = Date.now();
         await saveState();
-        await pushNowImpl("resolve_merge");
+        const pushed = await pushNowImpl("resolve_merge");
+        if (!pushed?.ok) return { ...pushed, ok: false, choice: "merge", localCommitted: true };
         return { ok: true, choice: "merge" };
       });
     }

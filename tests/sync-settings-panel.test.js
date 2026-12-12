@@ -172,6 +172,35 @@ afterEach(() => {
 });
 
 describe("sync-settings-panel", () => {
+  it("合并已保存但上传失败时显示待上传提示", async () => {
+    const h = setupPanel({
+      pendingConflict: { localDocId: "doc_l", remoteDocId: "doc_r" },
+      resolveConflictImpl: async () => ({ ok: false, reason: "network_error", localCommitted: true }),
+    });
+    h.panel.openSyncConflictModal();
+    await h.$("btnConflictMerge").click();
+    assert.equal(h.calls.closeModal, 1);
+    assert.match(h.toasts.at(-1).msg, /settings\.sync\.conflict\.pending/);
+    assert.equal(h.toasts.at(-1).type, "warning");
+  });
+
+  it("云端口令已更新但本地保存失败时说明恢复状态", async () => {
+    const h = setupPanel({
+      rotateRes: { ok: false, reason: "local_write_failed", rotationPending: true, remoteCommitted: true },
+    });
+    h.$("settingSync").checked = true;
+    h.$("settingSyncServerUrl").value = "http://127.0.0.1:8787";
+    h.panel.bindButtons();
+    await h.$("btnSyncRotateE2ee").click();
+    h.$("e2eeRotateOldPass").value = "old-passphrase";
+    h.$("e2eeRotateNewPass").value = "new-passphrase";
+    h.$("e2eeRotateConfirmPass").value = "new-passphrase";
+    await h.$("btnRotateE2eeConfirm").click();
+    assert.equal(h.toasts.at(-1).msg, "settings.sync.e2ee.rotatePending");
+    assert.equal(h.toasts.at(-1).type, "warning");
+    assert.equal(h.calls.closeModal, 0);
+  });
+
   it("reads sync settings directly from form fields", () => {
     const { panel, $, data } = setupPanel();
     $("settingSync").checked = false;

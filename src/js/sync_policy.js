@@ -81,6 +81,7 @@ export const SYNC_META_KEY = "homepage_sync_meta";
 export const SYNC_SHARD_KEY_PREFIX = "homepage_sync_s";
 export const SYNC_OUTBOX_KEY = "homepage_sync_outbox";
 export const SYNC_STATE_KEY = "homepage_sync_state";
+export const SYNC_E2EE_ROTATION_KEY = "homepage_sync_e2ee_rotation";
 export const DEVICE_ID_KEY = "homepage_device_id";
 
 /**

@@ -2,6 +2,7 @@
  * 同步引擎：local 权威 + HTTP 服务器推送/拉取 + merge
  */
 
+import { rebaseHomepageChanges } from "./local-data-merge.js";
 import { isLocalTrimWarning } from "./shared-utils.js";
 import { createSyncConflictResolver } from "./sync_conflict_resolver.js";
 import { decryptSyncDocument, encryptSyncDocument, isEncryptedSyncEnvelope } from "./sync_crypto.js";
@@ -12,6 +13,7 @@ import { mergeHomepage } from "./sync_merge.js";
 import {
   HOMEPAGE_SCHEMA_VERSION,
   normalizeSyncInterval,
+  SYNC_OUTBOX_MAX_ATTEMPTS,
   SYNC_PUSH_DEBOUNCE_MS,
   SYNC_REVISION_RETRY,
   SYNC_TOMBSTONE_TTL_MS,
@@ -27,11 +29,14 @@ import {
 } from "./sync_projection.js";
 import {
   clearOutboxRecord,
+  clearPassphraseRotationRecord,
   enqueueOutboxRecord,
   readOutboxItems,
   readOutboxSummary,
+  readPassphraseRotationRecord,
   readPendingOutboxItem,
   readSyncStateAndCleanOutbox,
+  writePassphraseRotationRecord,
   writeSyncStateRecord,
 } from "./sync_state_store.js";
 
@@ -45,6 +50,7 @@ const deviceAuth = createSyncDeviceAuth({
     _status.lastError = "设备已被管理员注销 (403)";
     stopSyncInterval();
     cancelScheduledPush();
+    cancelOutboxRetry();
     await saveState();
   },
 });
@@ -85,6 +91,9 @@ let _status = {
 };
 
 let _pushTimer = null;
+let _outboxTimer = null;
+let _outboxScheduleGeneration = 0;
+let _retryListenersBound = false;
 /** @type {ReturnType<typeof setInterval>|null} */
 let _intervalTimer = null;
 /** 当前 interval 定时器对应的 ms，避免重复重建 */
@@ -102,18 +111,21 @@ let _pendingConflictRemote = null;
  * @param {{
  *   getData: () => object,
  *   setData: (d: object) => void,
- *   saveLocal: (d: object) => Promise<string|null>,
+ *   saveLocal: (d: object, options?: {baselineSource?: object}) => Promise<string|null>,
  *   onMerged?: (d: object, stats: object) => Promise<void>|void,
  *   createSafetySnapshot?: () => Promise<void>|void,
  * }} hooks
  */
 export function initSyncEngine(hooks) {
+  cancelOutboxRetry();
   _getData = hooks.getData;
   _setData = hooks.setData;
   _saveLocal = hooks.saveLocal;
   _onMerged = hooks.onMerged || (async () => {});
   _createSafety = hooks.createSafetySnapshot || (async () => {});
   installVisibilitySync();
+  installOutboxRetryListeners();
+  void scheduleOutboxRetry().catch((error) => console.warn("[sync] 安排离线重试失败", error?.message));
 }
 
 /**
@@ -201,6 +213,7 @@ export async function getOutboxSummary() {
  */
 export async function reloadSyncState() {
   await loadState();
+  await scheduleOutboxRetry();
   return getSyncStatus();
 }
 
@@ -237,7 +250,18 @@ async function saveState() {
 }
 
 function enqueue(task) {
-  const run = _chain.then(task, task);
+  // 同一扩展的多个页面串行处理同步事务，避免重试和口令恢复互相抢占。
+  const execute = () => {
+    const locks = globalThis.navigator?.locks;
+    return typeof locks?.request === "function" ? locks.request("homepage_sync_operation", task) : task();
+  };
+  const run = _chain.then(execute, execute).finally(async () => {
+    try {
+      await scheduleOutboxRetry();
+    } catch (error) {
+      console.warn("[sync] 安排离线重试失败", error?.message);
+    }
+  });
   _chain = run.then(
     () => undefined,
     () => undefined,
@@ -251,6 +275,69 @@ function getE2eeConfig() {
     enabled: !!settings.syncE2eeEnabled,
     passphrase: String(settings.syncE2eePassphrase || ""),
   };
+}
+
+/** 页面中断或本地写入失败后，先核对云端实际口令，再完成或撤销本地轮换。 */
+async function recoverPassphraseRotation() {
+  const pending = await readPassphraseRotationRecord();
+  if (!pending.ok) {
+    if (pending.error === "no_storage_area") return { ok: true };
+    return { ok: false, reason: "local_read_failed", error: pending.error };
+  }
+  const record = pending.record;
+  if (!record || record.serverUrl !== getTransportConfig().baseUrl) return { ok: true };
+  const transport = await getTransportAuth();
+  const pulled = await httpPullState(transport);
+  if (!pulled.ok && pulled.reason !== "no_remote") {
+    if (pulled.reason === "device_retired") await markDeviceRetired();
+    if (pulled.reason === "unauthorized" && transport.deviceSecret) await dropStaleDeviceCredentials();
+    return pulled;
+  }
+  if (pulled.ok && pulled.doc?.docId !== record.docId) {
+    return { ok: false, reason: "doc_conflict" };
+  }
+  let useNewPassphrase = false;
+  if (pulled.ok && isEncryptedSyncEnvelope(pulled.doc)) {
+    try {
+      await decryptSyncDocument(pulled.doc, record.newPassphrase);
+      useNewPassphrase = true;
+    } catch {
+      try {
+        await decryptSyncDocument(pulled.doc, record.oldPassphrase);
+      } catch {
+        return { ok: false, reason: "e2ee_decrypt_failed" };
+      }
+    }
+  }
+  const next = structuredClone(_getData());
+  next.settings.syncE2eeEnabled = useNewPassphrase || !!record.oldEnabled;
+  next.settings.syncE2eePassphrase = useNewPassphrase ? record.newPassphrase : record.oldPassphrase;
+  const saved = await persistMergedLocalState(next);
+  if (!saved.ok) {
+    // 日志仍在磁盘，当前页面也继续持有云端实际使用的口令。
+    Object.assign(_getData().settings, {
+      syncE2eeEnabled: next.settings.syncE2eeEnabled,
+      syncE2eePassphrase: next.settings.syncE2eePassphrase,
+    });
+    _status.status = "error";
+    _status.lastError = "e2ee_rotation_pending";
+    await saveState();
+    return {
+      ok: false,
+      reason: "local_write_failed",
+      error: saved.error,
+      rotationPending: true,
+      remoteCommitted: useNewPassphrase,
+    };
+  }
+  const cleared = await clearPassphraseRotationRecord();
+  if (cleared) return { ok: false, reason: "local_write_failed", error: cleared, rotationPending: true };
+  if (!_status.docId) _status.docId = record.docId;
+  console.info("[sync] 加密口令轮换已恢复", { remoteCommitted: useNewPassphrase });
+  _status.status = "idle";
+  _status.lastError = "";
+  await saveState();
+  return { ok: true, recovered: true, remoteCommitted: useNewPassphrase };
 }
 
 async function decodeRemoteDocIfEncrypted(remoteDoc) {
@@ -305,7 +392,7 @@ export async function readRemoteSyncDocument() {
 /**
  * 写入远端投影
  */
-async function writeRemoteSyncDocument(doc) {
+async function writeRemoteSyncDocument(doc, conditions = {}) {
   const transport = await getTransportAuth();
   if (!transport.baseUrl) return "no_url";
   let payloadDoc = doc;
@@ -319,9 +406,9 @@ async function writeRemoteSyncDocument(doc) {
     }
   }
   const res = await httpPushState(transport, payloadDoc, {
-    ifMatch: _status.lastRemoteEtag || undefined,
+    ifMatch: conditions.ifMatch ?? (_status.lastRemoteEtag || undefined),
     // 告诉服务端本机所处的压缩代际；落后时服务端会以 409 stale_epoch 拒绝
-    epoch: _status.lastRemoteEpoch || 0,
+    epoch: conditions.epoch ?? (_status.lastRemoteEpoch || 0),
     // 稳定幂等键（docId:revision:deviceId）：同一逻辑写入重试时服务端才能命中缓存去重
     idempotencyKey: `${doc.docId || "doc"}:${doc.revision || 0}:${doc.deviceId || "dev"}`,
   });
@@ -378,6 +465,8 @@ export async function pullNow(reason = "manual") {
       _status.status = "off";
       return { ok: true, skipped: true };
     }
+    const recovery = await recoverPassphraseRotation();
+    if (!recovery.ok) return recovery;
     // docId 必须在本轮第一次 saveState 之前就绪。
     // 旧问题（26.4.0 排查）：状态里存着 docId: null 时，loadState 会把 null 覆盖回内存，
     // 随后的 saveState() 把 null 落盘；再进入 pushNowImpl 才会 createDocId()。
@@ -457,17 +546,27 @@ export async function pullNow(reason = "manual") {
  * @param {object} nextState
  * @returns {Promise<{ ok: true, warning?: string } | { ok: false, error: string }>}
  */
-async function persistMergedLocalState(nextState) {
+async function persistMergedLocalState(nextState, baseState = structuredClone(_getData())) {
   let warning = "";
   try {
-    syncEngineStampWriteSource(nextState, "sync_merge");
-    const err = await _saveLocal(nextState);
-    if (err) {
-      if (isLocalTrimWarning(err)) {
-        warning = err;
-      } else {
-        return { ok: false, error: typeof err === "string" ? err : err?.message || String(err) };
+    // 保存期间仍可编辑。逐轮叠加本页新修改，直到最后一次写盘与内存基线一致。
+    let previous = baseState;
+    while (true) {
+      const current = _getData();
+      const snapshot = structuredClone(current);
+      Object.assign(nextState, rebaseHomepageChanges(previous, snapshot, nextState));
+      syncEngineStampWriteSource(nextState, "sync_merge");
+      const err = await _saveLocal(nextState, { baselineSource: current });
+      if (err) {
+        if (isLocalTrimWarning(err)) {
+          warning = err;
+        } else {
+          return { ok: false, error: typeof err === "string" ? err : err?.message || String(err) };
+        }
       }
+      if (JSON.stringify(snapshot) === JSON.stringify(_getData())) break;
+      previous = snapshot;
+      console.info("[sync] 保存合并结果期间出现本页编辑，继续提交增量");
     }
   } catch (e) {
     return { ok: false, error: e?.message || String(e) || "local_write_failed" };
@@ -484,10 +583,11 @@ async function persistMergedLocalState(nextState) {
  * @returns {Promise<{ ok: true, warning?: string } | { ok: false, reason: string }>}
  */
 async function applyConflictLocalState(nextState, targetDocId, onMergedStats) {
+  const baseline = structuredClone(_getData());
   try {
     await _createSafety();
   } catch (_e) {}
-  const saved = await persistMergedLocalState(nextState);
+  const saved = await persistMergedLocalState(nextState, baseline);
   if (!saved.ok) {
     _status.status = "need_setup";
     _status.lastError = saved.error;
@@ -527,6 +627,7 @@ async function applyRemoteDoc(doc, deviceId, reason) {
     deviceId,
   });
 
+  const baseline = structuredClone(data);
   const merged = mergeHomepage(data, doc, { deviceId, now: Date.now() });
   if (!merged.ok) {
     _status.status = "error";
@@ -541,7 +642,7 @@ async function applyRemoteDoc(doc, deviceId, reason) {
     } catch (e) {
       console.warn("sync safety snapshot failed", e);
     }
-    const saved = await persistMergedLocalState(merged.state);
+    const saved = await persistMergedLocalState(merged.state, baseline);
     if (!saved.ok) {
       _status.status = "error";
       _status.lastError = saved.error;
@@ -645,6 +746,8 @@ async function pushNowImpl(reason = "manual") {
     _status.status = "off";
     return { ok: true, skipped: true };
   }
+  const recovery = await recoverPassphraseRotation();
+  if (!recovery.ok) return recovery;
   _status.status = "syncing";
   await saveState();
 
@@ -654,9 +757,11 @@ async function pushNowImpl(reason = "manual") {
   if (!_status.docId) _status.docId = createDocId();
 
   let baseRevision = 0;
-  /** 本轮实际对照的远端文档（预拉取后会重取一次，可能更新） */
+  /** 条件写入标记始终对应本轮实际合并过的远端文档。 */
   let latestRemote = null;
   const remote = await readRemoteSyncDocument();
+  let baseEtag = remote.ok ? remote.etag || "" : _status.lastRemoteEtag || "";
+  let baseEpoch = Number.isSafeInteger(remote.epoch) ? remote.epoch : _status.lastRemoteEpoch || 0;
   // 退役设备：预拉取阶段即被 403 拒绝，状态已熔断，不再进入推送与 outbox 重试
   if (remote.reason === "device_retired") {
     return { ok: false, reason: "device_retired" };
@@ -697,12 +802,7 @@ async function pushNowImpl(reason = "manual") {
     if (!sameAsRemote) {
       const pulled = await applyRemoteDoc(remote.doc, deviceId, "push_pre_pull");
       if (!pulled.ok) return pulled;
-      // 合并可能把远端最新内容写进本地，重取一次拿到最新 revision / etag
-      const again = await readRemoteSyncDocument();
-      if (again.ok) {
-        baseRevision = Number(again.doc.revision) || baseRevision;
-        latestRemote = again;
-      }
+      // 保留这次读取的版本条件，并发更新交由 412 响应完整合并后重试。
     }
   }
 
@@ -760,7 +860,7 @@ async function pushNowImpl(reason = "manual") {
     doc.contentHash = hashSyncDocument(doc);
     _status.bytesEstimate = estimateSyncProjectionBytes(latest, { deviceId, docId: _status.docId });
 
-    const writeErr = await writeRemoteSyncDocument(doc);
+    const writeErr = await writeRemoteSyncDocument(doc, { ifMatch: baseEtag, epoch: baseEpoch });
     if (!writeErr) {
       _status.lastPushAt = Date.now();
       _status.lastRemoteRevision = revision;
@@ -799,6 +899,8 @@ async function pushNowImpl(reason = "manual") {
         // 否则后续重试仍带旧 If-Match / X-Sync-Epoch，只会一次次再 412/409 直到重试耗尽
         if (writeErr.etag) _status.lastRemoteEtag = writeErr.etag;
         if (Number.isSafeInteger(writeErr.epoch)) _status.lastRemoteEpoch = writeErr.epoch;
+        baseEtag = writeErr.etag || baseEtag;
+        if (Number.isSafeInteger(writeErr.epoch)) baseEpoch = writeErr.epoch;
         const step = await reconcileRemoteAfterFailure(
           remoteDoc,
           writeErr.wasEncrypted,
@@ -837,6 +939,8 @@ async function pushNowImpl(reason = "manual") {
     }
     const again = await readRemoteSyncDocument();
     if (again.ok) {
+      baseEtag = again.etag || "";
+      if (Number.isSafeInteger(again.epoch)) baseEpoch = again.epoch;
       const step = await reconcileRemoteAfterFailure(again.doc, again.wasEncrypted, "push_retry_pull");
       if (step.result) return step.result;
       if (step.done) break;
@@ -888,9 +992,8 @@ export async function pushNow(reason = "manual") {
 /**
  * E2EE 端到端加密口令安全轮换：
  * 1) 先用 oldPassphrase 拉取并解密合并云端最新数据；
- * 2) 构造 SyncDocument 并显式用 newPassphrase 重新加密推送（若遇 412 重试一次）；
- * 3) 云端落盘成功后再原子更新本机保存的 syncE2eePassphrase 并写入 _saveLocal。
- * 任一校验或加解密步骤失败均保持旧口令与云端密文原封不动。
+ * 2) 持久化恢复记录，再用 newPassphrase 重新加密推送（遇 412 或旧代际重取后重试）；
+ * 3) 保存本机新口令，最后清理恢复记录。失败或中断后通过云端实际密文恢复本机状态。
  *
  * @param {{ oldPassphrase: string, newPassphrase: string }} params
  */
@@ -905,6 +1008,11 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
     const initialData = _getData();
     if (!initialData?.settings?.syncEnabled) {
       return { ok: false, reason: "sync_disabled" };
+    }
+    const recovery = await recoverPassphraseRotation();
+    if (!recovery.ok) return recovery;
+    if (recovery.recovered && recovery.remoteCommitted && getE2eeConfig().passphrase === newSecret) {
+      return { ok: true, recovered: true };
     }
 
     await ensureDevicePairing();
@@ -924,6 +1032,8 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
 
     const pull = await httpPullState(transport);
     let baseRevision = 0;
+    let rotationEtag = pull.ok ? pull.etag || "" : "";
+    let rotationEpoch = Number.isSafeInteger(pull.epoch) ? pull.epoch : 0;
     if (pull.ok) {
       const decoded = await decodeWithOldSecret(pull.doc);
       if (!decoded.ok) {
@@ -951,9 +1061,27 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
       return { ok: false, reason: pull.reason || "pull_failed", error: pull.error };
     }
 
+    // 在任何云端提交之前持久化日志，页面崩溃后也能恢复正确口令。
+    const pending = await readPassphraseRotationRecord();
+    if (!pending.ok) return { ok: false, reason: "local_read_failed", error: pending.error };
+    if (pending.record) return { ok: false, reason: "e2ee_rotation_pending_other_server" };
+    const journalError = await writePassphraseRotationRecord({
+      version: 1,
+      serverUrl: transport.baseUrl,
+      docId: _status.docId,
+      oldPassphrase: oldSecret,
+      newPassphrase: newSecret,
+      oldEnabled: getE2eeConfig().enabled,
+      startedAt: Date.now(),
+    });
+    if (journalError) return { ok: false, reason: "local_write_failed", error: journalError };
+
     let pushRes = null;
     let pushedDoc = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (getTransportConfig().baseUrl !== transport.baseUrl) {
+        return { ok: false, reason: "e2ee_rotation_server_changed", rotationPending: true };
+      }
       const latest = _getData();
       const revision = baseRevision + 1;
       const doc = toSyncDocument(latest, {
@@ -969,9 +1097,9 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
       } catch (e) {
         return { ok: false, reason: e?.code || "e2ee_encrypt_failed" };
       }
-      pushRes = await httpPushState(await getTransportAuth(), envelope, {
-        ifMatch: _status.lastRemoteEtag || undefined,
-        epoch: _status.lastRemoteEpoch || 0,
+      pushRes = await httpPushState(transport, envelope, {
+        ifMatch: rotationEtag || undefined,
+        epoch: rotationEpoch,
         idempotencyKey: `rotate:${doc.docId}:${revision}:${deviceId}`,
       });
       if (pushRes.ok) {
@@ -979,6 +1107,8 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
         break;
       }
       if (pushRes.reason === "precondition_failed" && pushRes.remote?.doc && attempt === 0) {
+        rotationEtag = pushRes.etag || rotationEtag;
+        if (Number.isSafeInteger(pushRes.epoch)) rotationEpoch = pushRes.epoch;
         if (pushRes.etag) _status.lastRemoteEtag = pushRes.etag;
         if (Number.isSafeInteger(pushRes.epoch)) _status.lastRemoteEpoch = pushRes.epoch;
         const retryDecoded = await decodeWithOldSecret(pushRes.remote.doc);
@@ -990,8 +1120,10 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
       }
       if (pushRes.reason === "stale_epoch" && attempt === 0) {
         if (Number.isSafeInteger(pushRes.epoch)) _status.lastRemoteEpoch = pushRes.epoch;
-        const retryPull = await httpPullState(await getTransportAuth());
+        const retryPull = await httpPullState(transport);
         if (retryPull.ok) {
+          rotationEtag = retryPull.etag || "";
+          if (Number.isSafeInteger(retryPull.epoch)) rotationEpoch = retryPull.epoch;
           if (retryPull.etag) _status.lastRemoteEtag = retryPull.etag;
           if (Number.isSafeInteger(retryPull.epoch)) _status.lastRemoteEpoch = retryPull.epoch;
           const retryDecoded = await decodeWithOldSecret(retryPull.doc);
@@ -1009,6 +1141,7 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
           continue;
         }
         if (retryPull.reason === "no_remote") {
+          rotationEtag = "";
           baseRevision = 0;
           _status.lastRemoteEtag = "";
           continue;
@@ -1028,36 +1161,45 @@ export async function rotateE2eePassphrase({ oldPassphrase, newPassphrase } = {}
     if (!pushRes?.ok || !pushedDoc) {
       return { ok: false, reason: "push_failed" };
     }
+    if (getTransportConfig().baseUrl !== transport.baseUrl) {
+      return { ok: false, reason: "e2ee_rotation_server_changed", rotationPending: true, remoteCommitted: true };
+    }
 
     const current = _getData();
-    const prevEnabled = !!current?.settings?.syncE2eeEnabled;
-    const prevPassphrase = String(current?.settings?.syncE2eePassphrase || "");
     if (current && typeof current === "object") {
-      current.settings = {
+      const next = structuredClone(current);
+      next.settings = {
         ...(current.settings || {}),
         syncE2eeEnabled: true,
         syncE2eePassphrase: newSecret,
       };
-      current._syncMeta = {
+      next._syncMeta = {
         ...(current._syncMeta && typeof current._syncMeta === "object" ? current._syncMeta : {}),
         docId: _status.docId,
         revision: Number(pushRes.revision || pushedDoc.revision),
         contentHash: pushedDoc.contentHash,
         lastWriteSource: "sync_meta",
       };
-      try {
-        const writeErr = await _saveLocal(current);
-        if (writeErr && !isLocalTrimWarning(writeErr)) {
-          current.settings.syncE2eeEnabled = prevEnabled;
-          current.settings.syncE2eePassphrase = prevPassphrase;
-          return { ok: false, reason: "local_write_failed", error: String(writeErr) };
-        }
-      } catch (e) {
-        current.settings.syncE2eeEnabled = prevEnabled;
-        current.settings.syncE2eePassphrase = prevPassphrase;
-        return { ok: false, reason: "local_write_failed", error: e?.message || String(e) };
+      const saved = await persistMergedLocalState(next);
+      if (!saved.ok) {
+        current.settings.syncE2eeEnabled = true;
+        current.settings.syncE2eePassphrase = newSecret;
+        _status.status = "error";
+        _status.lastError = "e2ee_rotation_pending";
+        await saveState();
+        console.warn("[sync] 云端口令已更新，本地保存待恢复");
+        return {
+          ok: false,
+          reason: "local_write_failed",
+          error: saved.error,
+          rotationPending: true,
+          remoteCommitted: true,
+        };
       }
     }
+    const cleared = await clearPassphraseRotationRecord();
+    if (cleared)
+      return { ok: false, reason: "local_write_failed", error: cleared, rotationPending: true, remoteCommitted: true };
 
     _status.lastRemoteEtag = pushRes.etag || _status.lastRemoteEtag;
     if (Number.isSafeInteger(pushRes.epoch)) _status.lastRemoteEpoch = pushRes.epoch;
@@ -1100,25 +1242,91 @@ export function cancelScheduledPush() {
   _pushTimer = null;
 }
 
+/** 关闭同步和设备退役时，同时取消已安排的离线重试。 */
+export function cancelOutboxRetry() {
+  _outboxScheduleGeneration += 1;
+  if (_outboxTimer) clearTimeout(_outboxTimer);
+  _outboxTimer = null;
+}
+
+async function scheduleOutboxRetry() {
+  cancelOutboxRetry();
+  // 重试由页面生命周期驱动，无浏览器环境的同步调用仍由调用方管理生命周期。
+  if (typeof window === "undefined" || !_getData()?.settings?.syncEnabled || _status.status === "device_retired")
+    return;
+  if (
+    _status.status === "need_setup" ||
+    ["unauthorized", "e2ee_passphrase_required", "e2ee_decrypt_failed"].includes(_status.lastError)
+  )
+    return;
+  if (globalThis.navigator?.onLine === false || globalThis.document?.visibilityState === "hidden") return;
+  const generation = _outboxScheduleGeneration;
+  const rows = await readOutboxSummary();
+  if (generation !== _outboxScheduleGeneration) return;
+  const pending = rows.find((row) => row.attempts < SYNC_OUTBOX_MAX_ATTEMPTS);
+  if (!pending) return;
+  // 冲突或鉴权等错误可能提前返回而没有更新队列，避免已到期项目忙循环。
+  const delay = Math.max(1000, pending.nextRetryAtMs - Date.now());
+  _outboxTimer = setTimeout(() => {
+    _outboxTimer = null;
+    void flushOutbox().catch((error) => console.warn("[sync] 离线队列重试失败", error?.message));
+  }, delay);
+  _outboxTimer.unref?.();
+}
+
+function installOutboxRetryListeners() {
+  if (_retryListenersBound || typeof globalThis.window?.addEventListener !== "function") return;
+  _retryListenersBound = true;
+  const resume = () => {
+    if (globalThis.document?.visibilityState === "hidden" || globalThis.navigator?.onLine === false) {
+      cancelOutboxRetry();
+      return;
+    }
+    void flushOutbox().catch((error) => console.warn("[sync] 恢复离线队列失败", error?.message));
+  };
+  window.addEventListener("online", resume);
+  window.addEventListener("offline", cancelOutboxRetry);
+  globalThis.document?.addEventListener?.("visibilitychange", resume);
+}
+
 /**
  * 刷新 outbox 到期项
  */
 export async function flushOutbox() {
-  const data = _getData();
-  if (!data?.settings?.syncEnabled) return { ok: true, skipped: true };
-  // 退役熔断未解除前不消费 outbox：重试永远 403，只会徒增请求
-  if (_status.status === "device_retired") return { ok: false, reason: "device_retired" };
-  const check = await readPendingOutboxItem();
-  if (!check.ok) {
-    if (check.reason === "outbox_exhausted") {
-      _status.status = "error";
-      _status.lastError = check.lastError || "outbox_exhausted";
-      await saveState();
+  return enqueue(async () => {
+    await loadState();
+    if (!_getData()?.settings?.syncEnabled) return { ok: true, skipped: true };
+    if (globalThis.navigator?.onLine === false || globalThis.document?.visibilityState === "hidden") {
+      return { ok: true, wait: true };
     }
-    return { ok: false, reason: check.reason };
-  }
-  if (!check.ready) return { ok: true, ...(check.empty ? { empty: true } : { wait: true }) };
-  return pushNow("outbox");
+    // 页面共享操作锁，后取得锁的页面重新读取队列，避免重复消费。
+    if (_status.status === "device_retired") return { ok: false, reason: "device_retired" };
+    const check = await readPendingOutboxItem();
+    if (!check.ok) {
+      if (check.reason === "outbox_exhausted") {
+        _status.status = "error";
+        _status.lastError = check.lastError || "outbox_exhausted";
+        await saveState();
+      }
+      return { ok: false, reason: check.reason };
+    }
+    if (!check.ready) return { ok: true, ...(check.empty ? { empty: true } : { wait: true }) };
+    console.info("[sync] 重试到期的离线队列", { attempts: check.item.attempts });
+    const result = await pushNowImpl("outbox");
+    if (
+      !result.ok &&
+      !["device_retired", "doc_conflict", "unauthorized", "e2ee_passphrase_required", "e2ee_decrypt_failed"].includes(
+        result.reason,
+      )
+    ) {
+      const latest = await readOutboxSummary();
+      if (latest[0]?.attempts === check.item.attempts) {
+        // 提前失败的本地保存或口令恢复也遵守队列退避，不能每秒重试。
+        await enqueueOutbox(check.item.payload, result.reason || "outbox_failed");
+      }
+    }
+    return result;
+  });
 }
 
 /**
@@ -1167,6 +1375,8 @@ export function getPendingConflict() {
 export async function onSyncEnabledChanged(enabled) {
   await loadState();
   if (!enabled) {
+    cancelScheduledPush();
+    cancelOutboxRetry();
     _status.status = "off";
     await saveState();
     stopSyncInterval();

@@ -1,5 +1,7 @@
 import { createItemNode, markNodeDeleted } from "/src/js/data-utils.js";
 import { defaultData, isStorageReadFailure, loadData, saveData } from "/src/js/storage.js";
+import { initSyncEngine, pullNow } from "/src/js/sync_engine.js";
+import { toSyncDocument } from "/src/js/sync_projection.js";
 
 const role = new URL(location.href).searchParams.get("role");
 const check = (condition, message) => {
@@ -13,6 +15,7 @@ const add = (data, title) => {
 
 if (role) {
   let data;
+  let resumeCloud;
   window.addEventListener("message", async (event) => {
     if (event.origin !== location.origin || event.source !== parent || event.data?.kind !== "command") return;
     const { id, operation, title, now } = event.data;
@@ -32,6 +35,50 @@ if (role) {
         markNodeDeleted(data, node.id);
         data.groups[0].nodes = data.groups[0].nodes.filter((entry) => entry !== node.id);
       }
+      if (operation === "sync-resume") resumeCloud?.();
+      if (operation === "sync-pause") {
+        // 在真实页面写锁环境中暂停云端响应，让另一页面先完成保存。
+        Object.assign(data.settings, { syncEnabled: true, syncServerUrl: "https://sync-regression.invalid" });
+        const remoteData = structuredClone(data);
+        add(remoteData, "Cloud-during-sync");
+        const remoteDoc = toSyncDocument(remoteData, {
+          deviceId: "dev_web_peer",
+          docId: "doc_web_regression",
+          revision: 2,
+          writtenAt: Date.now(),
+        });
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = async (url) => {
+          if (String(url).endsWith("/v1/sync/state")) {
+            await new Promise((resolve) => {
+              resumeCloud = resolve;
+              parent.postMessage({ kind: "cloud-read", role }, location.origin);
+            });
+            return new Response(JSON.stringify({ doc: remoteDoc, revision: 2 }), {
+              status: 200,
+              headers: { "Content-Type": "application/json", ETag: '"web-r2"' },
+            });
+          }
+          return new Response('{"ok":true}', { status: 200 });
+        };
+        try {
+          initSyncEngine({
+            getData: () => data,
+            setData: (next) => {
+              data = next;
+            },
+            saveLocal: (next, options) => saveData(next, false, options),
+          });
+          const result = await pullNow("web_cross_page_regression");
+          check(result.ok, "跨页面同步合并失败");
+          check(
+            Object.values(data.nodes).some((node) => node.title === "B-during-sync"),
+            "同步页内存丢失并发新增",
+          );
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      }
       const error = operation === "save" ? await saveData(data) : null;
       parent.postMessage({ kind: "reply", id, error }, location.origin);
     } catch (error) {
@@ -43,9 +90,14 @@ if (role) {
   const pending = new Map();
   let next = 0;
   const ready = new Map();
+  let cloudReadResolve;
+  const cloudRead = new Promise((resolve) => {
+    cloudReadResolve = resolve;
+  });
   window.addEventListener("message", (event) => {
     if (event.origin !== location.origin) return;
     if (event.data?.kind === "ready") ready.get(event.data.role)?.();
+    if (event.data?.kind === "cloud-read") cloudReadResolve();
     if (event.data?.kind === "reply") {
       const resolve = pending.get(event.data.id);
       pending.delete(event.data.id);
@@ -92,6 +144,19 @@ if (role) {
     await command(b, "add", "B3");
     await command(b, "save");
     check(titles().length === 4 && !titles().includes("A1"), "旧页面复活已删除书签");
+    localStorage.setItem("homepage_sync_state", JSON.stringify({ docId: "doc_web_regression", status: "idle" }));
+    await command(a, "load");
+    await command(b, "load");
+    const syncing = command(a, "sync-pause");
+    await cloudRead;
+    await command(b, "add", "B-during-sync");
+    await command(b, "save");
+    await command(a, "sync-resume");
+    await syncing;
+    check(
+      titles().includes("B-during-sync") && titles().includes("Cloud-during-sync"),
+      "云端合并覆盖另一页面已保存书签",
+    );
     const data = await loadData();
     const before = localStorage.getItem("homepage_data");
     const beforeTs = data.lastUpdated;
@@ -119,7 +184,14 @@ if (role) {
       method: "POST",
       body: JSON.stringify({
         ok: true,
-        checks: ["真实跨页面写锁", "交替及同时保存保全书签", "删除不复活", "配额失败回滚", "损坏数据不覆盖"],
+        checks: [
+          "真实跨页面写锁",
+          "交替及同时保存保全书签",
+          "删除不复活",
+          "云端合并保全并发保存",
+          "配额失败回滚",
+          "损坏数据不覆盖",
+        ],
       }),
     });
   } catch (error) {

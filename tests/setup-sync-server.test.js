@@ -18,16 +18,17 @@ function runSetup(args) {
 }
 
 describe("setup-sync-server", () => {
-  it("plans the required fixed default token 9", async () => {
+  it("首次安装使用随机令牌且试运行日志隐藏令牌内容", async () => {
     const result = runSetup(["--dry-run"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Token=已设置/);
     const source = await readFile(script, "utf8");
-    assert.match(source, /TOKEN="9"/);
-    assert.doesNotMatch(source, /randomBytes|自动轮换/);
+    assert.match(source, /randomBytes\(32\)/);
+    assert.doesNotMatch(source, /TOKEN="9"/);
+    assert.doesNotMatch(result.stdout, /[a-f0-9]{64}/);
   });
 
-  it("accepts the explicitly required token 9", () => {
+  it("接受显式指定的令牌", () => {
     const result = runSetup(["--dry-run", "--token", "9"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Token=已设置/);

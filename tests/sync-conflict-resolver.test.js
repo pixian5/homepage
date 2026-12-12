@@ -15,6 +15,7 @@ function createHarness({
   saveLocalImpl,
   clearOutboxImpl,
   confirmRemoteRevisionImpl,
+  pushNowImpl,
 } = {}) {
   const options = { isContentEqualToRemote, getE2eeConfig };
   let pendingRemote = initialPendingRemote;
@@ -88,7 +89,7 @@ function createHarness({
     },
     pushNowImpl: async (reason) => {
       calls.pushNow.push(reason);
-      return { ok: true };
+      return pushNowImpl ? pushNowImpl(reason) : { ok: true };
     },
     getOrCreateDeviceId: async () => "dev_local",
     createDocId: () => "doc_generated",
@@ -131,6 +132,19 @@ function createHarness({
 }
 
 describe("sync_conflict_resolver", () => {
+  for (const choice of ["merge", "remote"]) {
+    it(`${choice} 本地提交后上传失败时返回待同步状态`, async () => {
+      const h = createHarness({
+        initialStatus: { status: "need_setup", docId: "doc_local", conflictRemoteDocId: "doc_remote" },
+        initialPendingRemote: { docId: "doc_remote", revision: 3, groups: [], nodes: [] },
+        pushNowImpl: async () => ({ ok: false, reason: "network_error" }),
+      });
+      const result = await h.resolver.resolveDocConflict(choice);
+      assert.deepEqual(result, { ok: false, reason: "network_error", choice, localCommitted: true });
+      assert.equal(h.calls.applied.length, 1);
+    });
+  }
+
   it("returns no_conflict when idle and reports null getPendingConflict", async () => {
     const { resolver } = createHarness();
     assert.equal(resolver.getPendingConflict(), null);

@@ -76,6 +76,14 @@ var HomepageSyncSettingsPanel = (() => {
         try {
           const res = await resolveDocConflict(choice);
           if (!res?.ok) {
+            if (res?.localCommitted) {
+              resolved = true;
+              closeModal();
+              toast(t("settings.sync.conflict.pending", { reason: res.reason || "push_failed" }), "warning");
+              render();
+              void refreshSyncStatusLine();
+              return;
+            }
             toast(t("settings.sync.importFail", { reason: res?.reason || "conflict" }), "error");
             return;
           }
@@ -414,6 +422,11 @@ var HomepageSyncSettingsPanel = (() => {
         await runWithButtonState($("btnRotateE2eeConfirm"), t("settings.sync.state.syncing"), async () => {
           const res = await rotateE2eePassphrase?.({ oldPassphrase, newPassphrase });
           if (!res?.ok) {
+            if (res?.rotationPending && res?.remoteCommitted) {
+              toast(t("settings.sync.e2ee.rotatePending"), "warning");
+              void refreshSyncStatusLine();
+              return;
+            }
             const msg =
               res?.reason === "e2ee_decrypt_failed"
                 ? t("settings.sync.e2ee.decryptFailed")

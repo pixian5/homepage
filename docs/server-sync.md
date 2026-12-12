@@ -50,7 +50,7 @@ sudo scripts/setup-sync-server.sh
 
 不希望安装时启动服务可加 `--no-start`；只查看计划可用 `--dry-run`。更新服务代码时重新执行同一脚本即可，数据目录会保留。
 
-仓库现有[同步服务部署工作流](../.github/workflows/deploy-sync-server.yml)在主分支持续集成通过后运行。配置 `SYNC_DEPLOY_HOST`、`SYNC_DEPLOY_USER`、`SYNC_DEPLOY_SSH_KEY` 和 `SYNC_DEPLOY_KNOWN_HOSTS` 后，服务器拉取通过验证的提交，仅替换服务脚本。重启或健康检查失败时会恢复上一版脚本。
+27.6.3 起已按用户要求移除同步服务自动部署工作流。需要更新服务器时，在服务器代码目录取得目标版本，重新执行上面的安装脚本，再检查 `/health` 和 `systemctl status homepage-sync.service`。具体移除记录见[当前开发进度](20261212-2202-当前开发进度-GPT-6.md)。
 
 客户端支持 HTTP（超文本传输协议）和 HTTPS（加密超文本传输协议）。有证书时可用 Nginx/Caddy 反向代理；暂时没有证书的测试服务器仍可使用 HTTP，不会被客户端强制拦截。HTTP 本身不加密传输，可在受信任局域网、加密私网或 SSH（安全外壳）隧道内使用。Token（访问令牌）只通过 `Authorization: Bearer` 请求头发送，部署日志仅显示配置文件位置。
 

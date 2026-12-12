@@ -23,6 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { APP_SUPPORTED_LANGUAGES, translateAppText } from "../src/js/app-i18n.js";
 import { httpPullState } from "../src/js/sync_http_transport.js";
 import { stopBrowser, trackChildShutdown } from "../tests/helpers/browser-process.js";
 
@@ -132,9 +133,13 @@ async function prepareExtension(proxyUrl, reportUrl, controlUrl) {
   await mkdir(profile, { recursive: true });
   await cp(path.join(root, "dist", "firefox"), extension, { recursive: true });
   const runner = await readFile(path.join(root, "tests/firefox-sync-errors/runner.js"), "utf8");
+  // 预期提示复用产品翻译，测试不依赖持续集成机器的系统语言。
+  const importSuccessMessages = Object.fromEntries(
+    APP_SUPPORTED_LANGUAGES.map(({ code }) => [code, translateAppText(code, "settings.sync.importOk")]),
+  );
   await writeFile(
     path.join(extension, "js/sync-errors-runner.js"),
-    `globalThis.HOMEPAGE_SYNC_ERRORS = ${JSON.stringify({ token, proxyUrl, reportUrl, controlUrl })};\n${runner}`,
+    `globalThis.HOMEPAGE_SYNC_ERRORS = ${JSON.stringify({ token, proxyUrl, reportUrl, controlUrl, importSuccessMessages })};\n${runner}`,
   );
   const htmlPath = path.join(extension, "newtab.html");
   const html = await readFile(htmlPath, "utf8");

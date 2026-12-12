@@ -271,8 +271,11 @@
     clearToasts();
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
 
-    // 成功标志：真实处理函数弹出「同步包已合并」
-    await waitFor(() => toasts().includes("同步包已合并"), "文件导入成功提示", 30000);
+    // 使用当前界面语言的真实成功提示，兼容英文的持续集成环境。
+    const importSuccessText =
+      config.importSuccessMessages[document.documentElement.lang] || config.importSuccessMessages.en;
+    report.expectedImportToast = importSuccessText;
+    await waitFor(() => toasts().includes(importSuccessText), "文件导入成功提示", 30000);
     // 合并语义：导出后新增的书签仍在（并集），原有书签也在
     await waitFor(
       async () => {

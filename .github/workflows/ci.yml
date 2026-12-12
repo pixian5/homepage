@@ -41,9 +41,6 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Validate Firefox module bundle
-        run: node scripts/bundle-firefox.mjs
-
       - name: Validate build scripts
         run: |
           bash -n scripts/build.sh scripts/build-macos.command scripts/restore-sync-state.sh scripts/run-sync-recovery-drill.sh
@@ -59,6 +56,13 @@ jobs:
           test -s dist/safari.zip
           unzip -tq dist/chrome.zip
           unzip -tq dist/firefox.zip
+          # 从实际归档验证，避免先单独打包掩盖构建入口缺陷。
+          for file in js/app.ff.js js/background.ff.js newtab.html manifest.json; do
+            test -s "dist/firefox/$file"
+            unzip -p dist/firefox.zip "$file" | cmp - "dist/firefox/$file"
+          done
+          grep -Fq '<script src="js/app.ff.js"></script>' dist/firefox/newtab.html
+          grep -Fq '"js/background.ff.js"' dist/firefox/manifest.json
           unzip -tq dist/safari.zip
 
       - name: Resolve Chrome for Testing version
@@ -87,6 +91,11 @@ jobs:
         env:
           CHROME_E2E_BINARY: ${{ steps.chrome.outputs.chrome-path }}
         run: npm run test:browser-smoke -- chrome
+
+      - name: Run cross-page web storage regression
+        env:
+          WEB_E2E_BINARY: ${{ steps.chrome.outputs.chrome-path }}
+        run: npm run test:web-storage
 
       # Firefox：必须用开发者版/Nightly。测试脚本通过 xpinstall.signatures.required=false
       # 加载未签名 XPI，release 版会忽略该偏好导致扩展装不上、冒烟必然失败。

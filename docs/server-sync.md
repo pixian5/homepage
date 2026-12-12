@@ -23,7 +23,7 @@
 HOST=127.0.0.1 PORT=8787 TOKEN="$SYNC_TOKEN" npm run sync-server
 ```
 
-不设置 `TOKEN` 时服务不鉴权，仅适合 `127.0.0.1` 或受信任局域网。默认数据文件为 `data/homepage-sync-state.json`，也可以指定：
+从 27.6.1 起，`HOST` 缺省时监听 `127.0.0.1`。本机开发可省略 `TOKEN`。显式指定非回环地址时，必须设置非空 `TOKEN`，否则服务启动失败。默认数据文件为 `data/homepage-sync-state.json`，也可按下面的例子指定。
 
 ```bash
 PORT=8787 TOKEN="$SYNC_TOKEN" DATA_FILE=/var/lib/homepage-sync/state.json npm run sync-server
@@ -49,6 +49,8 @@ sudo scripts/setup-sync-server.sh
 首次安装未传入 Token 时，脚本固定使用 `9`；也可以通过 `--token` 或 `SYNC_TOKEN` 传入其他 Token。该固定值是当前部署协议的明确要求，不得擅自改为随机生成或自动轮换。配置会写入 `/etc/homepage-sync/homepage-sync.env`，权限为 `600`。远程公网部署仍应使用 HTTPS、反向代理和额外访问控制，不要把环境文件内容复制到仓库或公开日志。
 
 不希望安装时启动服务可加 `--no-start`；只查看计划可用 `--dry-run`。更新服务代码时重新执行同一脚本即可，数据目录会保留。
+
+仓库现有[同步服务部署工作流](../.github/workflows/deploy-sync-server.yml)在主分支持续集成通过后运行。配置 `SYNC_DEPLOY_HOST`、`SYNC_DEPLOY_USER`、`SYNC_DEPLOY_SSH_KEY` 和 `SYNC_DEPLOY_KNOWN_HOSTS` 后，服务器拉取通过验证的提交，仅替换服务脚本。重启或健康检查失败时会恢复上一版脚本。
 
 客户端支持 HTTP（超文本传输协议）和 HTTPS（加密超文本传输协议）。有证书时可用 Nginx/Caddy 反向代理；暂时没有证书的测试服务器仍可使用 HTTP，不会被客户端强制拦截。HTTP 本身不加密传输，可在受信任局域网、加密私网或 SSH（安全外壳）隧道内使用。Token（访问令牌）只通过 `Authorization: Bearer` 请求头发送，部署日志仅显示配置文件位置。
 

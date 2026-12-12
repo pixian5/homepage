@@ -5,12 +5,13 @@ import {
   callExtensionApi,
   detectPreferredLanguage,
   getChromeApi,
+  isLocalTrimWarning,
   normalizeLanguage,
   normalizeUrl,
   storageSet as sharedStorageSet,
   storageArea,
 } from "./js/shared-utils.js";
-import { getStorageKey, isStorageReadFailure, loadData } from "./js/storage.js";
+import { getStorageKey, isStorageReadFailure, loadData, saveData } from "./js/storage.js";
 import { getOrCreateDeviceId } from "./js/sync_ids.js";
 
 const ROOT_KEY = getStorageKey();
@@ -91,6 +92,10 @@ function applyPopupI18n(language) {
  * @returns {Promise<string | null>}
  */
 function storageSet(obj, useSync = false) {
+  // 主页数据共用读基线和跨页面写锁；日志等独立键仍用普通存储调用。
+  if (obj[ROOT_KEY] && !useSync) {
+    return saveData(obj[ROOT_KEY]).then((error) => (isLocalTrimWarning(error) ? null : error));
+  }
   return sharedStorageSet(storageArea(useSync), obj);
 }
 

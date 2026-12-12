@@ -11,7 +11,9 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 // 只在临时目录跑真实入口，替身记录系统命令；不探测用户窗口，更不启动真实 Safari。
-it("默认构建只打包；显式安装发现 Safari 在运行或探测失败时，在快照和编译前退出", async () => {
+it("默认构建只打包；显式安装发现 Safari 在运行或探测失败时，在快照和编译前退出", {
+  skip: process.platform === "win32" ? "此用例使用 POSIX 命令替身，Linux 持续集成执行" : false,
+}, async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "homepage-safe-build-"));
   try {
     for (const dir of ["scripts/lib", "dist", "bin", "src"]) await mkdir(path.join(tmp, dir), { recursive: true });

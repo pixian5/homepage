@@ -141,6 +141,46 @@ describe("web fallback storage (shared-utils)", () => {
     assert.equal(second.groups[0].id, first.groups[0].id);
   });
 
+  it("网页存储配额耗尽时保留磁盘内容，回滚时间戳并报告失败", async (t) => {
+    clearExtensionApis();
+    const data = await storage.loadData();
+    const before = data.lastUpdated;
+    data.settings.language = "fr";
+    const raw = storageBacking.get("homepage_data");
+    t.mock.method(globalThis.localStorage, "setItem", () => {
+      throw new DOMException("空间已满", "QuotaExceededError");
+    });
+    assert.match(await storage.saveData(data), /quota/i);
+    assert.equal(data.lastUpdated, before);
+    assert.equal(storageBacking.get("homepage_data"), raw);
+  });
+
+  it("网页数据解析失败时禁止用默认库覆盖原值", async () => {
+    clearExtensionApis();
+    storageBacking.set("homepage_data", "{broken");
+    const data = await storage.loadData();
+    assert.equal(storage.isStorageReadFailure(data), true);
+    assert.equal(await storage.saveData(data), "storage_read_failed");
+    assert.equal(storageBacking.get("homepage_data"), "{broken");
+  });
+
+  it("浏览器禁止访问存储对象时仍可启动且禁止写回空库", async () => {
+    clearExtensionApis();
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    try {
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        get() {
+          throw new DOMException("禁止访问", "SecurityError");
+        },
+      });
+      assert.equal(shared.getStorageMode(), "memory");
+      assert.equal(storage.isStorageReadFailure(await storage.loadData()), true);
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", descriptor);
+    }
+  });
+
   it("reports memory mode when neither extension nor localStorage exists", () => {
     clearExtensionApis();
     const savedLocalStorage = globalThis.localStorage;

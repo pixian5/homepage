@@ -16,7 +16,7 @@
  *
  * 环境变量：
  *   PORT=8787
- *   HOST=0.0.0.0
+ *   HOST=127.0.0.1（对外监听须同时配置 TOKEN）
  *   TOKEN=可选共享密钥
  *   DATA_FILE=./data/homepage-sync-state.json
  *
@@ -35,8 +35,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 // 显式 PORT=0 时交由系统分配空闲端口，供隔离测试使用。
 const PORT = process.env.PORT === "0" ? 0 : Number(process.env.PORT) || 8787;
-const HOST = process.env.HOST || "0.0.0.0";
+const HOST = String(process.env.HOST || "").trim() || "127.0.0.1";
 const TOKEN = String(process.env.TOKEN || "").trim();
+// 未配置令牌时仅供本机开发，在读盘或监听前阻止误配置。
+if (!TOKEN && !["127.0.0.1", "::1", "localhost"].includes(HOST.toLowerCase())) {
+  console.error("[sync-server] 非本机监听地址必须配置 TOKEN，已取消启动");
+  process.exit(1);
+}
 const TOKEN_HASH = TOKEN ? Buffer.from(sha256Hex(TOKEN), "utf8") : null;
 const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, "data", "homepage-sync-state.json");
 const RATE_LIMIT_WINDOW_MS = 60_000;

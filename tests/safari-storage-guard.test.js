@@ -8,10 +8,11 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const helper = path.resolve("scripts/safari-storage-guard.py");
+const pythonBinary = process.env.HOMEPAGE_PYTHON || "python3";
 const bundleDirectory = "com.aeroluna.homepage.safari.extension (WY97WQFBKC)";
 
 async function python(code, env) {
-  return execFileAsync("python3", ["-c", code], { env: { ...process.env, ...env } });
+  return execFileAsync(pythonBinary, ["-c", code], { env: { ...process.env, ...env } });
 }
 
 describe("Safari storage update guard", () => {
@@ -35,7 +36,7 @@ c.commit(); c.close()`;
 
     try {
       await python(writeDatabase, env);
-      const { stdout } = await execFileAsync("python3", [helper, "snapshot", "--output-root", backupRoot], {
+      const { stdout } = await execFileAsync(pythonBinary, [helper, "snapshot", "--output-root", backupRoot], {
         env: { ...process.env, ...env },
       });
       const snapshot = JSON.parse(stdout).snapshot;
@@ -45,7 +46,7 @@ c.commit(); c.close()`;
       );
 
       await assert.rejects(
-        execFileAsync("python3", [helper, "verify", "--snapshot", snapshot, "--restore-on-regression"], {
+        execFileAsync(pythonBinary, [helper, "verify", "--snapshot", snapshot, "--restore-on-regression"], {
           env: { ...process.env, ...env },
         }),
       );
@@ -90,7 +91,7 @@ c.commit(); c.close()`;
 
     try {
       await python(createDatabase, env);
-      const { stdout } = await execFileAsync("python3", [helper, "snapshot", "--output-root", backupRoot], {
+      const { stdout } = await execFileAsync(pythonBinary, [helper, "snapshot", "--output-root", backupRoot], {
         env: { ...process.env, ...env },
       });
       const snapshot = JSON.parse(stdout).snapshot;
@@ -99,7 +100,7 @@ c.commit(); c.close()`;
         env,
       );
       await assert.rejects(
-        execFileAsync("python3", [helper, "verify", "--snapshot", snapshot, "--restore-on-regression"], {
+        execFileAsync(pythonBinary, [helper, "verify", "--snapshot", snapshot, "--restore-on-regression"], {
           env: { ...process.env, ...env },
         }),
       );

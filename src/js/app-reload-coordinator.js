@@ -71,7 +71,12 @@ export function isVisibleHomepageStateEqual(prev, next) {
 export function defaultClaimExternalReload(lastUpdated, options = {}) {
   const ts = Number(lastUpdated || 0);
   if (!Number.isFinite(ts) || ts <= 0) return true;
-  const storage = options.storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+  let storage;
+  try {
+    storage = options.storage ?? globalThis.localStorage;
+  } catch {
+    return true;
+  }
   if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") {
     return true;
   }

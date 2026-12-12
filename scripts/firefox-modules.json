@@ -22,6 +22,7 @@
     "drag-manager.js",
     "touch-drag-manager.js",
     "safari_native_storage.js",
+    "local-data-merge.js",
     "storage.js",
     "runtime-diagnostics.js",
     "notification-hub.js",
@@ -71,6 +72,8 @@
     "sync_ids.js",
     "data-utils.js",
     "safari_native_storage.js",
+    "local-data-merge.js",
+    "storage.js",
     "visit-history.js",
     "background.js"
   ]

@@ -68,7 +68,7 @@ describe("storage-listener extension onChanged", () => {
     await flushReloads(0, calls);
   });
 
-  it("ignores changes while persisting or suppressed, and non-local areas", async () => {
+  it("挂起写入期与抑制期的外部更新，忽略非本地区域", async () => {
     const { listener, state, calls } = setup();
     state.persisting = true;
     listener.handleExtensionChanges({ homepage_data: { newValue: { lastUpdated: 500 } } }, "local");
@@ -78,7 +78,23 @@ describe("storage-listener extension onChanged", () => {
     state.suppressed = false;
     listener.handleExtensionChanges({ homepage_data: { newValue: { lastUpdated: 500 } } }, "sync");
     listener.handleExtensionChanges({ other_key: { newValue: 1 } }, "local");
+    await flushReloads(1, calls);
+  });
+
+  it("抑制结束后自动补刷，且写入期间自己的回声不会重复刷新", async () => {
+    const { listener, state, calls } = setup();
+    state.suppressed = true;
+    listener.handleExtensionChanges({ homepage_data: { newValue: { lastUpdated: 800 } } }, "local");
     await flushReloads(0, calls);
+    assert.equal(listener.hasPendingReload, true);
+    state.suppressed = false;
+    await flushReloads(1, calls);
+    state.persisting = true;
+    listener.handleExtensionChanges({ homepage_data: { newValue: { lastUpdated: 900 } } }, "local");
+    state.lastUpdated = 900;
+    state.persisting = false;
+    await flushReloads(1, calls);
+    listener.dispose();
   });
 
   it("debounces a genuinely newer external write into a single reload", async () => {

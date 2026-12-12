@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { afterEach, it } from "node:test";
+import { markNodeDeleted } from "../src/js/data-utils.js";
+import { rebaseHomepageChanges } from "../src/js/local-data-merge.js";
+import { defaultData, loadData, loadDataFromArea, saveData } from "../src/js/storage.js";
+
+const originalChrome = globalThis.chrome;
+afterEach(() => {
+  globalThis.chrome = originalChrome;
+});
+
+function fixture() {
+  const initial = defaultData();
+  initial.nodes.a = {
+    id: "a",
+    type: "item",
+    title: "A",
+    url: "https://a.test",
+    iconType: "upload",
+    iconData: "data:image/png;base64,abc",
+  };
+  initial.groups[0].nodes = ["a"];
+  return initial;
+}
+
+function mockStorage(initial = fixture()) {
+  let disk = structuredClone(initial);
+  let failWrite = false;
+  let duringWrite = null;
+  globalThis.chrome = {
+    runtime: {},
+    storage: {
+      local: {
+        get(_key, callback) {
+          callback({ homepage_data: structuredClone(disk) });
+        },
+        async set(values, callback) {
+          // 实际浏览器在调用时序列化，延迟完成模拟其它操作插入写入等待期。
+          const saved = structuredClone(values.homepage_data);
+          await duringWrite?.();
+          if (failWrite) throw new Error("write_failed");
+          disk = saved;
+          callback();
+        },
+      },
+    },
+  };
+  return {
+    read: () => structuredClone(disk),
+    setDisk: (value) => {
+      disk = structuredClone(value);
+    },
+    fail: () => {
+      failWrite = true;
+    },
+    duringWrite: (fn) => {
+      duringWrite = fn;
+    },
+  };
+}
+
+function add(data, id) {
+  data.nodes[id] = { id, type: "item", title: id, url: `https://${id}.test` };
+  data.groups[0].nodes.push(id);
+}
+
+it("抑制窗口内 A、B、A 连续写入保留两页新增，上传图标和长标题无损", async () => {
+  const store = mockStorage();
+  const a = await loadData();
+  add(a, "a1");
+  assert.equal(await saveData(a), null);
+  const b = await loadData();
+  add(b, "b1");
+  assert.equal(await saveData(b), null);
+  add(a, "a2");
+  a.nodes.a.title = "长标题".repeat(120);
+  assert.equal(await saveData(a), null);
+  const saved = store.read();
+  assert.deepEqual(new Set(saved.groups[0].nodes), new Set(["a", "a1", "b1", "a2"]));
+  assert.equal(saved.nodes.a.iconData, "data:image/png;base64,abc");
+  assert.equal(saved.nodes.a.title, "长标题".repeat(120));
+  assert.equal(a.lastUpdated, saved.lastUpdated);
+});
+
+it("同一基线同时提交的两份副本串行合并，互不覆盖", async () => {
+  const store = mockStorage();
+  const a = await loadDataFromArea();
+  const b = await loadDataFromArea();
+  add(a, "a1");
+  add(b, "b1");
+  assert.deepEqual(await Promise.all([saveData(a), saveData(b)]), [null, null]);
+  assert.deepEqual(new Set(store.read().groups[0].nodes), new Set(["a", "a1", "b1"]));
+});
+
+it("删除节点不能被另一页的旧列表复活，且两页删除的墓碑都保留", async () => {
+  const initial = fixture();
+  add(initial, "b");
+  add(initial, "c");
+  const store = mockStorage(initial);
+  const a = await loadData();
+  const b = await loadData();
+  markNodeDeleted(b, "a");
+  b.groups[0].nodes = ["b", "c"];
+  await saveData(b);
+  markNodeDeleted(a, "b");
+  a.groups[0].nodes = ["a", "c"];
+  await saveData(a);
+  assert.deepEqual(store.read().groups[0].nodes, ["c"]);
+  assert.deepEqual(Object.keys(store.read().nodes), ["c"]);
+  assert.deepEqual(new Set(Object.keys(store.read()._syncMeta.nodeTombstones)), new Set(["a", "b"]));
+});
+
+it("设置不同字段并发编辑、重排与插入并发时保留各自改动", () => {
+  const base = fixture();
+  add(base, "b");
+  add(base, "c");
+  const local = structuredClone(base);
+  const disk = structuredClone(base);
+  local.settings.language = "fr";
+  local.groups[0].nodes = ["c", "a", "b"];
+  disk.settings.backgroundCustom = "data:image/png;base64,custom";
+  disk.settings.syncServerToken = "synthetic-test-token";
+  add(disk, "d");
+  const result = rebaseHomepageChanges(base, local, disk);
+  assert.equal(result.settings.language, "fr");
+  assert.equal(result.settings.backgroundCustom, disk.settings.backgroundCustom);
+  assert.equal(result.settings.syncServerToken, disk.settings.syncServerToken);
+  assert.deepEqual(result.groups[0].nodes, ["c", "d", "a", "b"], "磁盘新增项仍跟随其原来的前置锚点 c");
+  assert.deepEqual(base.groups[0].nodes, ["a", "b", "c"], "输入基线不可修改");
+});
+
+it("写盘等待期间的新编辑仍留在内存，下次保存能提交", async () => {
+  const store = mockStorage();
+  const data = await loadData();
+  data.nodes.a.title = "第一次";
+  store.duringWrite(() => {
+    data.nodes.a.title = "第二次";
+  });
+  await saveData(data);
+  assert.equal(store.read().nodes.a.title, "第一次");
+  assert.equal(data.nodes.a.title, "第二次");
+  store.duringWrite(null);
+  await saveData(data);
+  assert.equal(store.read().nodes.a.title, "第二次");
+});
+
+it("保存失败不修改基线；整库被其它页面清除后禁止旧副本写回", async () => {
+  const store = mockStorage();
+  const data = await loadData();
+  const before = data.lastUpdated;
+  add(data, "a1");
+  store.fail();
+  assert.equal(await saveData(data), "write_failed");
+  assert.equal(data.lastUpdated, before);
+  assert.equal(store.read().nodes.a1, undefined);
+  store.setDisk(null);
+  assert.equal(await saveData(data), "storage_conflict");
+});

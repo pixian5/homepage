@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { stopBrowser, trackChildShutdown } from "../tests/helpers/browser-process.js";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const candidates = [process.env.WEB_E2E_BINARY, process.env.CHROME_E2E_BINARY];
+if (process.platform === "win32") {
+  candidates.push(path.join(process.env.PROGRAMFILES || "C:/Program Files", "Google/Chrome/Application/chrome.exe"));
+} else {
+  candidates.push(
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  );
+}
+let binary;
+for (const candidate of candidates.filter(Boolean)) {
+  if (
+    await access(candidate).then(
+      () => true,
+      () => false,
+    )
+  ) {
+    binary = candidate;
+    break;
+  }
+}
+assert.ok(binary, "请用 WEB_E2E_BINARY 指定已安装的 Chrome/Chromium（浏览器），测试不会自动下载");
+const profile = await mkdtemp(path.join(os.tmpdir(), "homepage-web-storage-e2e-"));
+const nonce = randomUUID();
+let resolveReport;
+const report = new Promise((resolve) => {
+  resolveReport = resolve;
+});
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === `/${nonce}/report` && req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 16000) throw new Error("报告过大");
+      }
+      resolveReport(JSON.parse(body));
+      res.end("ok");
+      return;
+    }
+    if (url.pathname === `/${nonce}/test`) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(
+        `<!doctype html><meta charset="utf-8"><title>Homepage storage test</title><script type="module" src="/tests/web-storage-e2e/runner.js"></script>`,
+      );
+      return;
+    }
+    if (req.method !== "GET" || !/^\/(src\/js\/[^/]+\.js|tests\/web-storage-e2e\/runner\.js)$/.test(url.pathname)) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+    res.end(await readFile(path.join(root, url.pathname.slice(1))));
+  } catch {
+    res.writeHead(500).end();
+  }
+});
+let child;
+let timeout;
+let output = "";
+try {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/${nonce}/test`;
+  child = spawn(
+    binary,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-networking",
+      "--disable-extensions",
+      `--user-data-dir=${profile}`,
+      url,
+    ],
+    { windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  trackChildShutdown(child);
+  const capture = (chunk) => {
+    output = (output + chunk.toString()).slice(-2500);
+  };
+  child.stdout.on("data", capture);
+  child.stderr.on("data", capture);
+  child.once("error", (error) => resolveReport({ ok: false, error: error.message }));
+  timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 30000);
+  const result = await report;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  console.log(JSON.stringify({ browser: binary, ...result }, null, 2));
+} finally {
+  clearTimeout(timeout);
+  await stopBrowser(child);
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+}

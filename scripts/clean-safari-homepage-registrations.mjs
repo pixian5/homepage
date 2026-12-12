@@ -19,7 +19,7 @@ export function staleKeys(keys) {
 }
 
 export async function cleanFiles(files = []) {
-  const { stdout } = await execFileAsync("python3", [helperPath, ...files], {
+  const { stdout } = await execFileAsync(process.env.HOMEPAGE_PYTHON || "python3", [helperPath, ...files], {
     encoding: "utf8",
   });
   return JSON.parse(stdout);

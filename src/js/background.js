@@ -4,7 +4,8 @@
  */
 import { createItemNode } from "./data-utils.js";
 import { writeSafariStableHomepage } from "./safari_native_storage.js";
-import { callExtensionApi, getChromeApi } from "./shared-utils.js";
+import { callExtensionApi, getChromeApi, isLocalTrimWarning } from "./shared-utils.js";
+import { loadDataFromArea, saveData } from "./storage.js";
 import { getOrCreateDeviceId } from "./sync_ids.js";
 import { nextSyncTimestamp } from "./sync_policy.js";
 import { initVisitTrackingInBackground } from "./visit-history.js";
@@ -161,8 +162,7 @@ if (_bgApi?.runtime?.onMessage) {
       void serializeBookmarkWrite(async () => {
         if (!api?.storage?.local) return { ok: false, error: "no_storage" };
         const deviceId = await getOrCreateDeviceId().catch(() => "");
-        const result = await callExtensionApi(api, api.storage.local, "get", ["homepage_data"]);
-        const data = result?.homepage_data;
+        const data = await loadDataFromArea(false);
         const added = addBookmarkToFolderInData(data, {
           folderId,
           url,
@@ -170,7 +170,8 @@ if (_bgApi?.runtime?.onMessage) {
           deviceId,
         });
         if (!added.ok) return { ok: false, error: added.error };
-        await callExtensionApi(api, api.storage.local, "set", [{ homepage_data: data }]);
+        const error = await saveData(data);
+        if (error && !isLocalTrimWarning(error)) return { ok: false, error };
         return { ok: true, node: added.node, folderId };
       })
         .then((reply) => sendResponse(reply))

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -17,6 +18,26 @@ afterEach(async () => {
 });
 
 describe("bundle-firefox", () => {
+  it("从带空格和中文的路径执行真实命令，生成前后台脚本并替换入口", async () => {
+    const scripts = path.join(workdir, "脚本 #1");
+    const src = path.join(workdir, "src/js");
+    const out = path.join(workdir, "dist/firefox");
+    for (const dir of [scripts, src, out]) await mkdir(dir, { recursive: true });
+    const cli = path.join(scripts, "bundle-firefox.mjs");
+    await copyFile(new URL("../scripts/bundle-firefox.mjs", import.meta.url), cli);
+    await writeFile(
+      path.join(scripts, "firefox-modules.json"),
+      JSON.stringify({ app: ["app.js"], background: ["bg.js"] }),
+    );
+    await writeFile(path.join(src, "app.js"), "export const appLoaded = true;");
+    await writeFile(path.join(src, "bg.js"), "export const bgLoaded = true;");
+    await writeFile(path.join(out, "newtab.html"), '<script type="module" src="js/app.js"></script>');
+    execFileSync(process.execPath, [cli], { cwd: workdir });
+    assert.match(await readFile(path.join(out, "js/app.ff.js"), "utf8"), /const appLoaded/);
+    assert.match(await readFile(path.join(out, "js/background.ff.js"), "utf8"), /const bgLoaded/);
+    assert.equal(await readFile(path.join(out, "newtab.html"), "utf8"), '<script src="js/app.ff.js"></script>');
+  });
+
   it("stripImports removes top-level import statements", () => {
     const code = `import { a } from "./a.js";\nimport b from "./b.js";\nconst x = 1;`;
     const result = stripImports(code);

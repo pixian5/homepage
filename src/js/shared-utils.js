@@ -90,23 +90,19 @@ export function getChromeApi() {
  * 同时兼容回调与 Promise 两种调用形态（与 Firefox hybrid 一致），值经 JSON 序列化。
  */
 function createLocalStorageArea() {
+  // 只有键确实不存在才返回 undefined。拒绝访问与解析失败必须进入已有的读失败保护。
   const readKey = (key) => {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return undefined;
     try {
-      const raw = localStorage.getItem(key);
-      return raw === null ? undefined : JSON.parse(raw);
-    } catch (_e) {
-      return undefined;
-    }
-  };
-  const writeKey = (key, value) => {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch (e) {
-      console.warn("localStorage set failed:", e?.message || e);
+      return JSON.parse(raw);
+    } catch {
+      // 原生解析异常可能带出原文片段，诊断中只记录键名。
+      throw new Error(`storage_invalid_json: ${key}`);
     }
   };
   const area = {
-    get(keys, callback) {
+    async get(keys, callback) {
       let result = {};
       if (keys === null || keys === undefined) {
         // 全量读取（与 chrome.storage 语义一致）
@@ -138,51 +134,27 @@ function createLocalStorageArea() {
           // 回调异常不阻断 Promise 返回
         }
       }
-      return Promise.resolve(result);
+      return result;
     },
-    set(obj, callback) {
-      for (const [key, value] of Object.entries(obj || {})) writeKey(key, value);
-      if (typeof callback === "function") {
+    async set(obj, callback) {
+      // 写入失败时只拒绝 Promise，不调用成功回调，避免两种签名抢先报告成功。
+      for (const [key, value] of Object.entries(obj || {})) {
         try {
-          callback();
-        } catch (_e) {
-          // ignore
+          localStorage.setItem(key, JSON.stringify(value));
+        } catch (err) {
+          // 保留异常类型，浏览器本地化错误文案可能不含英文 quota。
+          throw new Error(`${err?.name || "StorageError"}: ${key}`);
         }
       }
-      return Promise.resolve();
+      callback?.();
     },
-    remove(keys, callback) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const key of list) {
-        try {
-          localStorage.removeItem(key);
-        } catch (_e) {
-          // ignore
-        }
-      }
-      if (typeof callback === "function") {
-        try {
-          callback();
-        } catch (_e) {
-          // ignore
-        }
-      }
-      return Promise.resolve();
+    async remove(keys, callback) {
+      for (const key of Array.isArray(keys) ? keys : [keys]) localStorage.removeItem(key);
+      callback?.();
     },
-    clear(callback) {
-      try {
-        localStorage.clear();
-      } catch (_e) {
-        // ignore
-      }
-      if (typeof callback === "function") {
-        try {
-          callback();
-        } catch (_e) {
-          // ignore
-        }
-      }
-      return Promise.resolve();
+    async clear(callback) {
+      localStorage.clear();
+      callback?.();
     },
   };
   return area;
@@ -225,7 +197,12 @@ export async function registerServiceWorkerIfNeeded(swUrl = "sw.js") {
 export function getStorageMode() {
   const api = getChromeApi();
   if (api?.storage?.local) return "extension";
-  if (typeof localStorage !== "undefined") return "web-local";
+  try {
+    if (globalThis.localStorage) return "web-local";
+  } catch {
+    // 部分浏览器在读取 localStorage 属性本身时就会拒绝访问。
+    return "memory";
+  }
   return "memory";
 }
 
@@ -241,10 +218,22 @@ export function storageArea(useSync) {
   if (api?.storage) {
     return useSync ? api.storage.sync : api.storage.local;
   }
-  if (!_webFallbackArea && typeof localStorage !== "undefined") {
+  if (getStorageMode() !== "web-local") return null;
+  if (!_webFallbackArea) {
     _webFallbackArea = createLocalStorageArea();
   }
   return _webFallbackArea;
+}
+
+let homepageWriteChain = Promise.resolve();
+
+/** 同源各页面共用写锁；缺少浏览器锁接口的环境至少保证本执行上下文串行。 */
+export function withHomepageDataLock(task) {
+  const locks = globalThis.navigator?.locks;
+  if (typeof locks?.request === "function") return locks.request("homepage_data_write", task);
+  const pending = homepageWriteChain.then(task, task);
+  homepageWriteChain = pending.catch(() => {});
+  return pending;
 }
 
 /**

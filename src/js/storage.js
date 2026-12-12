@@ -7,6 +7,7 @@
  */
 
 import { ensureAllBookmarksGroup, isAllBookmarksGroup, repairHomepageData } from "./data-utils.js";
+import { rebaseHomepageChanges } from "./local-data-merge.js";
 import {
   clearSafariStableHomepage,
   readSafariStableHomepage,
@@ -14,13 +15,14 @@ import {
   writeSafariStableHomepage,
 } from "./safari_native_storage.js";
 import {
+  callExtensionApi,
   detectPreferredLanguage,
   estimateBytes,
   getChromeApi,
-  getLastError,
   normalizeLanguage,
   sanitizeForSync,
   storageArea,
+  withHomepageDataLock,
 } from "./shared-utils.js";
 import { HOMEPAGE_SCHEMA_VERSION } from "./sync_policy.js";
 
@@ -35,6 +37,8 @@ const ICON_DATA_MAX_LENGTH = 2048;
 const MAX_ICON_CACHE_ENTRIES = 500;
 const STORAGE_SUPPORTED_LANGUAGES = ["zh-CN", "zh-TW", "en", "ja", "ko", "de", "fr", "es"];
 const STORAGE_READ_FAILED = Symbol("storageReadFailed");
+// 弱引用随页面数据释放，不把用户数据或凭据额外写到磁盘。
+const homepageReadBaselines = new WeakMap();
 export const deepClone = (obj) =>
   typeof structuredClone === "function" ? structuredClone(obj) : JSON.parse(JSON.stringify(obj));
 
@@ -48,6 +52,11 @@ function markStorageReadFailure(data) {
     enumerable: false,
     configurable: false,
   });
+  return data;
+}
+
+function rememberHomepageRead(data) {
+  homepageReadBaselines.set(data, deepClone(data));
   return data;
 }
 
@@ -157,83 +166,30 @@ function trimLocalBackground(data) {
  * ok:false = 读失败（不可当「无数据」）；ok:true 且 value undefined = 确实无 key
  */
 async function storageGetLocal(area, key) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (result) => {
-      if (done) return;
-      done = true;
-      resolve(result);
-    };
-    try {
-      const result = area.get(key, (res) => {
-        const err = getLastError();
-        if (err) return finish({ ok: false, error: err.message || String(err) });
-        finish({ ok: true, value: res?.[key] });
-      });
-      if (result && typeof result.then === "function") {
-        result.then(
-          (res) => finish({ ok: true, value: res?.[key] }),
-          (e) => {
-            console.warn("storageGet promise rejected", e);
-            finish({ ok: false, error: e?.message || String(e) });
-          },
-        );
-      }
-    } catch (e) {
-      console.warn("storageGet failed", e);
-      finish({ ok: false, error: e?.message || String(e) });
-    }
-  });
+  try {
+    const result = await callExtensionApi(getChromeApi(), area, "get", [key]);
+    return { ok: true, value: result?.[key] };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
 }
 
 async function storageSetLocal(area, obj) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (errMsg) => {
-      if (done) return;
-      done = true;
-      resolve(errMsg);
-    };
-    try {
-      const result = area.set(obj, () => {
-        const err = getLastError();
-        finish(err ? err.message : null);
-      });
-      if (result && typeof result.then === "function") {
-        result.then(
-          () => finish(null),
-          (err) => finish(err?.message || String(err)),
-        );
-      }
-    } catch (err) {
-      finish(err?.message || String(err));
-    }
-  });
+  try {
+    await callExtensionApi(getChromeApi(), area, "set", [obj]);
+    return null;
+  } catch (error) {
+    return error?.message || String(error);
+  }
 }
 
 async function storageRemoveLocal(area, key) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (errMsg) => {
-      if (done) return;
-      done = true;
-      resolve(errMsg);
-    };
-    try {
-      const result = area.remove(key, () => {
-        const err = getLastError();
-        finish(err ? err.message : null);
-      });
-      if (result && typeof result.then === "function") {
-        result.then(
-          () => finish(null),
-          (err) => finish(err?.message || String(err)),
-        );
-      }
-    } catch (err) {
-      finish(err?.message || String(err));
-    }
-  });
+  try {
+    await callExtensionApi(getChromeApi(), area, "remove", [key]);
+    return null;
+  } catch (error) {
+    return error?.message || String(error);
+  }
 }
 
 export const CURRENT_SCHEMA_VERSION = HOMEPAGE_SCHEMA_VERSION;
@@ -299,13 +255,18 @@ export function migrateData(data) {
  * @returns {Promise<HomepageData>}
  */
 export async function loadData(options = {}) {
+  // 首次初始化和迁移会写入主键，也必须与其它标签页的保存互斥。
+  return withHomepageDataLock(() => loadHomepageData(options));
+}
+
+async function loadHomepageData(options) {
   const onBeforeInternalWrite =
     typeof options?.onBeforeInternalWrite === "function" ? options.onBeforeInternalWrite : null;
   const base = createDefaultData();
   const api = getChromeApi();
   const local = storageArea(false);
   // 无扩展 API 且无 Web 回退存储（极端环境）才退回内存默认值
-  if (!api && !local) return markStorageReadFailure(base);
+  if (!local) return markStorageReadFailure(base);
   // 读失败时最多重试 2 次，避免瞬时错误被当成「无数据」并覆盖默认主页
   let got = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -329,9 +290,13 @@ export async function loadData(options = {}) {
   }
   if (!data) {
     onBeforeInternalWrite?.();
-    await storageSetLocal(local, { [ROOT_KEY]: base });
+    const initError = await storageSetLocal(local, { [ROOT_KEY]: base });
+    if (initError) {
+      console.error("[homepage] 无法初始化本地存储", initError);
+      return base;
+    }
     await writeSafariStableHomepage(base, api);
-    return base;
+    return rememberHomepageRead(base);
   }
   const schemaBeforeMigration = Number(data?.schemaVersion) || 0;
   data = migrateData(data) || base;
@@ -344,7 +309,7 @@ export async function loadData(options = {}) {
     await storageSetLocal(local, { [ROOT_KEY]: data });
   }
   if (!stableData) await writeSafariStableHomepage(data, api);
-  return data;
+  return rememberHomepageRead(data);
 }
 
 /**
@@ -366,7 +331,7 @@ export async function loadDataFromArea(useSync = false) {
   if (!data || typeof data !== "object") return null;
   data.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   data = repairHomepageData(data, DEFAULT_SETTINGS);
-  return data;
+  return useSync ? data : rememberHomepageRead(data);
 }
 
 async function fallbackSyncToLocal(data, prevLastUpdated, prevSyncEnabled, sentinel, api) {
@@ -388,12 +353,55 @@ async function fallbackSyncToLocal(data, prevLastUpdated, prevSyncEnabled, senti
  * @param {boolean} useSync
  * @returns {Promise<string | null>}
  */
-export async function saveData(data, useSync = false) {
+export async function saveData(data, useSync = false, options = {}) {
   if (isStorageReadFailure(data)) return "storage_read_failed";
+  if (useSync) return withHomepageDataLock(() => saveDataToArea(data, true));
+  return withHomepageDataLock(async () => {
+    const area = storageArea(false);
+    if (!area) return "no_api";
+    const baseline = homepageReadBaselines.get(data);
+    const snapshot = deepClone(data);
+    let candidate = deepClone(snapshot);
+    let rebased = false;
+    if (baseline) {
+      const latest = await storageGetLocal(area, ROOT_KEY);
+      if (!latest.ok) return "storage_read_failed";
+      // 其它页面清除了整库时不允许旧页面重建它。
+      if (!latest.value || typeof latest.value !== "object") return "storage_conflict";
+      candidate = rebaseHomepageChanges(baseline, snapshot, latest.value);
+      candidate.lastUpdated = Math.max(Number(snapshot.lastUpdated) || 0, Number(latest.value.lastUpdated) || 0);
+      const latestTs = Number(latest.value.lastUpdated) || 0;
+      if (latestTs !== Number(baseline.lastUpdated || 0)) {
+        rebased = true;
+        console.info("[homepage] 合并其它标签页更新", { baselineTs: baseline.lastUpdated, latestTs });
+      }
+    }
+    const err = await saveDataToArea(candidate, false);
+    if (!err || err.startsWith("local_trimmed_")) {
+      // 写盘等待期间本页可能又被编辑：保存基线仍是磁盘快照，新的内存改动留给下次提交。
+      if (rebased || err) {
+        const inMemory = rebaseHomepageChanges(snapshot, data, candidate);
+        Object.assign(data, inMemory);
+      }
+      data.lastUpdated = candidate.lastUpdated;
+      homepageReadBaselines.set(data, deepClone(candidate));
+      if (rebased) {
+        try {
+          options.onRebased?.();
+        } catch (error) {
+          console.warn("[homepage] 已完成保存，合并后刷新失败", error?.message);
+        }
+      }
+    }
+    return err;
+  });
+}
+
+async function saveDataToArea(data, useSync) {
   const api = getChromeApi();
   const area = storageArea(useSync);
   // 无扩展 API 但有 Web 回退存储（localStorage）时照常读写
-  if (!api && !area) return "no_api";
+  if (!area) return "no_api";
   const prevLastUpdated = data.lastUpdated;
   const prevSyncEnabled = data.settings?.syncEnabled;
   data.lastUpdated = Math.max(nowTs(), (Number(prevLastUpdated) || 0) + 1);
@@ -459,10 +467,15 @@ export async function saveData(data, useSync = false) {
 }
 
 export async function clearData(useSync = false) {
+  return withHomepageDataLock(async () => clearDataFromArea(useSync));
+}
+
+async function clearDataFromArea(useSync) {
   const api = getChromeApi();
   const area = storageArea(useSync);
-  if (!api && !area) return;
-  await storageRemoveLocal(area, ROOT_KEY);
+  if (!area) throw new Error("no_storage_area");
+  const err = await storageRemoveLocal(area, ROOT_KEY);
+  if (err) throw new Error(err);
   if (!useSync) await clearSafariStableHomepage(api);
 }
 

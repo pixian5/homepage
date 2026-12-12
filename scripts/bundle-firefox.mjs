@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const root = process.cwd();
 const srcDir = path.join(root, "src", "js");
@@ -141,17 +142,7 @@ async function main() {
   console.log("Firefox bundle generated (app.ff.js + background.ff.js)");
 }
 
-const isMain = (() => {
-  try {
-    return path.resolve(process.argv[1] ?? "") === path.resolve(new URL(import.meta.url).pathname);
-  } catch {
-    return false;
-  }
-})();
-
-if (isMain) {
-  main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+// 解码空格、中文与 Windows 盘符，避免命令行执行被误判为模块导入。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
 }

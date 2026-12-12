@@ -1,0 +1,7 @@
+# 构建脚本和静态检查在不同系统上需要一致的换行。
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.command text eol=lf
+*.cmd text eol=crlf

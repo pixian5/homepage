@@ -29,7 +29,7 @@ describe("CI 浏览器冒烟配置", () => {
       const ci = await readCi();
       assert.match(ci, /bash -n scripts\/build\.sh scripts\/build-macos\.command/);
       assert.match(ci, /bash -n scripts\/\*\.sh scripts\/\*\.command dist\/\*\.command/);
-      assert.match(ci, /node scripts\/bundle-firefox\.mjs/);
+      assert.match(ci, /unzip -p dist\/firefox\.zip/);
       assert.match(ci, /npm run test:firefox-persistence/);
       assert.match(ci, /npm run test:firefox-sync-ui/);
       assert.match(ci, /npm run test:firefox-sync-flows/);

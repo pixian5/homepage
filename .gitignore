@@ -27,3 +27,6 @@ venv/
 .coverage
 htmlcov/
 *.egg-info/
+
+# 本地浏览器测试生成的临时快照
+.playwright-mcp/

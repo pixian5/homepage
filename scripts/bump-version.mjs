@@ -39,7 +39,10 @@ export async function run() {
   try {
     const { execFileSync } = await import("node:child_process");
     const targets = entries.map((e) => e.file);
-    execFileSync("npx", ["biome", "check", "--write", ...targets], {
+    // 只用本项目锁定的工具，避免 Windows 下 npx.cmd 启动失败或临时联网下载。
+    const cli = path.join(root, "node_modules", "@biomejs", "biome", "bin", "biome");
+    await fs.access(cli);
+    execFileSync(process.execPath, [cli, "format", "--write", ...targets], {
       cwd: root,
       stdio: "ignore",
       timeout: 60000,

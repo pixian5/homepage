@@ -46,15 +46,12 @@ if exist "%ROOT%\logo.png" (
 )
 
 pushd "%ROOT%"
-node "%ROOT%\scripts\bump-version.mjs"
+if not "%SKIP_BUMP%"=="1" node "%ROOT%\scripts\bump-version.mjs"
 if errorlevel 1 (
   popd
   exit /b 1
 )
 popd
-
-if exist "%DIST%chrome.zip" del /q "%DIST%chrome.zip"
-if exist "%DIST%firefox.zip" del /q "%DIST%firefox.zip"
 
 if not exist "%CHROME%" mkdir "%CHROME%"
 if not exist "%FIREFOX%" mkdir "%FIREFOX%"
@@ -87,6 +84,12 @@ if errorlevel 1 (
 )
 popd
 
+for %%F in (app.ff.js background.ff.js) do (
+  if not exist "%FIREFOX%\js\%%F" (
+    echo [build] Missing Firefox script: %%F
+    exit /b 1
+  )
+)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\zip-normalized.ps1" -SourceDir "%FIREFOX%" -DestinationZip "%DIST%firefox.zip"
 if errorlevel 1 (
   echo [build] Failed to package firefox.zip

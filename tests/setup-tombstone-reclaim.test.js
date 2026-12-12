@@ -69,7 +69,9 @@ async function launchctlLog() {
   }
 }
 
-describe("setup-tombstone-reclaim.sh", () => {
+describe("setup-tombstone-reclaim.sh", {
+  skip: process.platform === "win32" ? "launchd 安装模拟依赖 POSIX 权限，在 Linux 持续集成执行" : false,
+}, () => {
   const plistPath = () => path.join(tempHome, "Library", "LaunchAgents", "com.homepage.tombstone-reclaim.plist");
 
   it("installs a launch agent with force mode and custom hour", async () => {

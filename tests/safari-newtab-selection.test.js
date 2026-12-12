@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const helper = path.resolve("scripts/safari-newtab-selection.py");
+const pythonBinary = process.env.HOMEPAGE_PYTHON || "python3";
 const identity = "com.aeroluna.homepage.safari.extension (TESTTEAM01)";
 
 async function withPreferences(preferences, callback) {
@@ -30,7 +31,7 @@ describe("Safari new-tab selection", () => {
     await withPreferences(
       `<key>IdentifierOfExtensionWithOverridePageForNewTabs</key><dict>${selection}</dict><key>IdentifierOfExtensionWithOverridePageForNewWindows</key><dict>${selection}</dict>`,
       async (plist) => {
-        const { stdout } = await execFileAsync("python3", [
+        const { stdout } = await execFileAsync(pythonBinary, [
           helper,
           "verify",
           "--team-id",
@@ -52,7 +53,7 @@ describe("Safari new-tab selection", () => {
       `<key>IdentifierOfExtensionWithOverridePageForNewTabs</key><dict><key>DefaultProfile</key><string>${identity}</string></dict>`,
       async (plist) => {
         await assert.rejects(
-          execFileAsync("python3", [helper, "verify", "--team-id", "TESTTEAM01", "--defaults-plist", plist]),
+          execFileAsync(pythonBinary, [helper, "verify", "--team-id", "TESTTEAM01", "--defaults-plist", plist]),
           /NewWindows/,
         );
       },

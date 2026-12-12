@@ -38,6 +38,8 @@ var HomepageStorageListener = (() => {
     let syncKeysTimer = null;
     /** 设置弹窗打开期间挂起的重载，关闭后 flush */
     let pendingReload = false;
+    let pendingTimestamp = 0;
+    let forceReload = false;
     let disposed = false;
 
     function notifySyncKeysChanged() {
@@ -53,23 +55,39 @@ var HomepageStorageListener = (() => {
       }, syncKeysDelayMs);
     }
 
-    function scheduleReload() {
+    function scheduleReload(incomingTs = 0) {
+      if (disposed) return;
+      pendingReload = true;
+      if (incomingTs > 0) pendingTimestamp = Math.max(pendingTimestamp, incomingTs);
+      else forceReload = true;
       if (deps.isSettingsOpen()) {
-        pendingReload = true;
         return;
       }
       if (reloadTimer) clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => {
         reloadTimer = null;
-        void deps.reload();
+        // 抑制只延后处理，不能丢掉其它标签页的唯一一次更新通知。
+        if (deps.isPersistInFlight() || deps.isSuppressed()) {
+          scheduleReload(pendingTimestamp);
+          return;
+        }
+        if (deps.isSettingsOpen()) return;
+        const needsReload = forceReload || pendingTimestamp > Number(deps.getData()?.lastUpdated || 0);
+        pendingReload = false;
+        pendingTimestamp = 0;
+        forceReload = false;
+        if (needsReload) {
+          Promise.resolve()
+            .then(() => deps.reload())
+            .catch((error) => console.warn("[homepage] 外部数据刷新失败", error?.message));
+        }
       }, reloadDelayMs);
     }
 
     /** 设置弹窗关闭后由调用方调用：补一次挂起的外部变更重载 */
     function flushPendingReload() {
       if (!pendingReload) return false;
-      pendingReload = false;
-      scheduleReload();
+      scheduleReload(pendingTimestamp);
       return true;
     }
 
@@ -87,8 +105,6 @@ var HomepageStorageListener = (() => {
       if (syncKeys.some((key) => changes?.[key])) {
         notifySyncKeysChanged();
       }
-      if (deps.isPersistInFlight()) return;
-      if (deps.isSuppressed()) return;
       if (!changes?.[dataKey]) return;
       // 本地核心数据变更（如 popup 写入 / 其它标签页保存 / 同步引擎落盘）
       const incoming = changes[dataKey].newValue;
@@ -96,7 +112,7 @@ var HomepageStorageListener = (() => {
       const localTs = Number(deps.getData()?.lastUpdated || 0);
       // 时间戳不超前视为自身写入的回声，直接忽略（防自触发循环渲染）
       if (incomingTs > 0 && localTs > 0 && incomingTs <= localTs) return;
-      scheduleReload();
+      scheduleReload(incomingTs);
     }
 
     /**
@@ -106,16 +122,16 @@ var HomepageStorageListener = (() => {
     function handleWebStorageEvent(event) {
       if (disposed) return;
       if (event.key !== null && event.key !== dataKey) return;
-      if (deps.isPersistInFlight() || deps.isSuppressed()) return;
+      let incomingTs = 0;
       try {
         const incoming = event.newValue ? JSON.parse(event.newValue) : null;
-        const incomingTs = Number(incoming?.lastUpdated || 0);
+        incomingTs = Number(incoming?.lastUpdated || 0);
         const localTs = Number(deps.getData()?.lastUpdated || 0);
         if (incomingTs > 0 && localTs > 0 && incomingTs <= localTs) return;
       } catch (_e) {
         // 解析失败按「可能更新」处理，交给防抖重载兜底
       }
-      scheduleReload();
+      scheduleReload(incomingTs);
     }
 
     /** 绑定（扩展 + Web 双通道），dispose 解绑双通道并清理定时器 */
@@ -148,6 +164,8 @@ var HomepageStorageListener = (() => {
         if (syncKeysTimer) clearTimeout(syncKeysTimer);
         syncKeysTimer = null;
         pendingReload = false;
+        pendingTimestamp = 0;
+        forceReload = false;
         for (const disposer of disposers) disposer();
       };
       return _dispose;

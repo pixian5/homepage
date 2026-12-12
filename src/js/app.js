@@ -798,7 +798,7 @@ function createPersistenceCoordinatorInstance() {
   return createPersistenceCoordinator({
     getData: () => data,
     getDeviceId: () => getOrCreateDeviceId(),
-    saveData,
+    saveData: (next, useSync) => saveData(next, useSync, { onRebased: render }),
     loadDataFromArea,
     schedulePush,
     debugLog,

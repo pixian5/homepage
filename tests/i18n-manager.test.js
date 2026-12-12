@@ -8,9 +8,17 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { createI18nManager } from "../src/js/i18n-manager.js";
+
+// 环境优先级必须在固定环境下验证，不能依赖测试主机恰好使用英语区域。
+const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+afterEach(() => {
+  if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+  else delete globalThis.navigator;
+});
 
 function fakeEl() {
   const attrs = {};
@@ -103,7 +111,8 @@ function setup({ language = "", activeGroupId = "grp_all", navigatorLanguages = 
 }
 
 describe("i18n-manager language", () => {
-  it("prefers the stored language and falls back to browser detection", async () => {
+  it("prefers the stored language and falls back to browser detection", async (t) => {
+    t.mock.method(Intl, "DateTimeFormat", () => ({ resolvedOptions: () => ({ locale: "xx-XX" }) }));
     const zh = setup({ language: "zh-CN" });
     assert.equal(zh.manager.currentLang(), "zh-CN");
     zh.restoreNavigator();
@@ -153,7 +162,8 @@ describe("i18n-manager ensureLanguageSetting", () => {
     casual.restoreNavigator();
   });
 
-  it("writes the browser-preferred language when missing and returns true", () => {
+  it("writes the browser-preferred language when missing and returns true", (t) => {
+    t.mock.method(Intl, "DateTimeFormat", () => ({ resolvedOptions: () => ({ locale: "xx-XX" }) }));
     const { manager, data } = setup({ language: "", navigatorLanguages: ["en"] });
     assert.equal(manager.ensureLanguageSetting(), true, "缺失写入返回 true");
     assert.equal(data.settings.language, "en");
@@ -281,7 +291,7 @@ describe("i18n-manager applyStaticI18n", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const { APP_SUPPORTED_LANGUAGES, translateAppText } = await import("../src/js/app-i18n.js");
-    const jsDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../src/js");
+    const jsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/js");
     const keyMatches = new Set();
     for (const file of fs.readdirSync(jsDir)) {
       if (!file.endsWith(".js") || file === "app-i18n.js" || file === "popup-i18n.js") continue;

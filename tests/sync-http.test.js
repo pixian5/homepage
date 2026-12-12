@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -275,6 +275,8 @@ describe("sync_http_transport + server", () => {
     let baseUrl;
     const failureDir = await mkdtemp(path.join(os.tmpdir(), "homepage-sync-save-failure-test."));
     const dataFile = path.join(failureDir, "state.json");
+    const parkedDir = `${failureDir}.parked`;
+    let parked = false;
     let failureServer = null;
     try {
       ({ child: failureServer, baseUrl } = await startSyncServer({ dataFile }));
@@ -283,7 +285,10 @@ describe("sync_http_transport + server", () => {
       const before = await httpPullState({ baseUrl, token: TOKEN });
       const diskBefore = await readFile(dataFile, "utf8");
 
-      await chmod(failureDir, 0o500);
+      // Windows 的 chmod 不会收回目录写权限；用临时普通文件阻挡目录创建，真实触发写盘失败。
+      await rename(failureDir, parkedDir);
+      parked = true;
+      await writeFile(failureDir, "synthetic persistence failure");
       const failed = await httpPushState({ baseUrl, token: TOKEN }, makeDoc("doc_after_failure"));
       assert.equal(failed.ok, false);
       assert.equal(failed.status, 500);
@@ -291,10 +296,13 @@ describe("sync_http_transport + server", () => {
       assert.equal(after.revision, before.revision);
       assert.equal(after.etag, before.etag);
       assert.equal(after.doc.docId, "doc_before_failure");
-      assert.equal(await readFile(dataFile, "utf8"), diskBefore);
+      assert.equal(await readFile(path.join(parkedDir, "state.json"), "utf8"), diskBefore);
     } finally {
-      await chmod(failureDir, 0o700).catch(() => {});
       await stopSyncServer(failureServer);
+      if (parked) {
+        await rm(failureDir, { force: true });
+        await rename(parkedDir, failureDir);
+      }
       await rm(failureDir, { recursive: true, force: true });
     }
   });

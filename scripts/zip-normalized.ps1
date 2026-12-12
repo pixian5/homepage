@@ -17,10 +17,6 @@ if (-not (Test-Path -LiteralPath $sourceFull -PathType Container)) {
   throw "Source directory not found: $sourceFull"
 }
 
-if (Test-Path -LiteralPath $zipFull) {
-  Remove-Item -LiteralPath $zipFull -Force
-}
-
 $zipDir = Split-Path -Parent $zipFull
 if ($zipDir -and -not (Test-Path -LiteralPath $zipDir)) {
   New-Item -ItemType Directory -Path $zipDir | Out-Null
@@ -53,3 +49,23 @@ try {
   $zipStream.Dispose()
 }
 
+
+# Verify the packaged entry points as well as the files on disk.
+if ([IO.Path]::GetFileName($sourceFull) -eq 'firefox') {
+  $archive = [IO.Compression.ZipFile]::OpenRead($zipFull)
+  try {
+    foreach ($name in @('js/app.ff.js', 'js/background.ff.js', 'newtab.html', 'manifest.json')) {
+      $entry = $archive.GetEntry($name)
+      if (!$entry -or $entry.Length -eq 0) { throw "Missing Firefox archive entry: $name" }
+      if ($name.EndsWith('.js')) { continue }
+      $reader = [IO.StreamReader]::new($entry.Open())
+      try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+      if ($name -eq 'newtab.html' -and (!$content.Contains('<script src="js/app.ff.js"></script>') -or $content.Contains('src="js/app.js"'))) {
+        throw 'Firefox newtab.html does not use the classic bundle'
+      }
+      if ($name -eq 'manifest.json' -and (ConvertFrom-Json $content).background.scripts -notcontains 'js/background.ff.js') {
+        throw 'Incorrect Firefox background script'
+      }
+    }
+  } finally { $archive.Dispose() }
+}

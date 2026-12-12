@@ -10,8 +10,13 @@
 
 import { HOMEPAGE_SCHEMA_VERSION, nextSyncTimestamp, SYNC_TOMBSTONE_TTL_MS } from "./sync_policy.js";
 
-let _itemSeq = 0;
-let _folderNodeSeq = 0;
+let homepageNodeSeq = 0;
+
+function createHomepageNodeId(prefix, timestamp) {
+  // 标签页各有独立内存，同一毫秒内的序号不能作为跨页面唯一标识。
+  const entropy = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
+  return `${prefix}_${timestamp}_${(homepageNodeSeq++).toString(36)}_${entropy}`;
+}
 const cloneValue = (value) =>
   typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 
@@ -215,7 +220,7 @@ export function createItemNode({
 } = {}) {
   const now = Date.now();
   return {
-    id: `itm_${now}_${(_itemSeq++).toString(36)}`,
+    id: createHomepageNodeId("itm", now),
     type: "item",
     title,
     url,
@@ -251,7 +256,7 @@ export function createFolderNode({
   const createdAt = nextSyncTimestamp(now, minTimestamp);
   let id = "";
   do {
-    id = `fld_${createdAt}_${(_folderNodeSeq++).toString(36)}`;
+    id = createHomepageNodeId("fld", createdAt);
   } while (existingNodes && Object.hasOwn(existingNodes, id));
   return {
     id,

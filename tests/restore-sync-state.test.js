@@ -34,11 +34,20 @@ async function createArchive(rootDir, state) {
 }
 
 function runDryRun(archive, dataDir) {
+  // Git Bash 的 tar 把 C: 当远端主机名；传入其本机路径形式。
+  const shellPath = (value) =>
+    process.platform === "win32"
+      ? value.replace(/\\/g, "/").replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`)
+      : value;
   return new Promise((resolve, reject) => {
-    const child = spawn("bash", [script, "--archive", archive, "--data-dir", dataDir, "--dry-run"], {
-      cwd: root,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(
+      "bash",
+      [script, "--archive", shellPath(archive), "--data-dir", shellPath(dataDir), "--dry-run"],
+      {
+        cwd: root,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));

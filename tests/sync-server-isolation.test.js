@@ -43,3 +43,15 @@ it("两个同时运行的测试服务使用不同端口，并能确认各自退�
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("默认地址可在本机无令牌启动，对外监听缺少令牌时启动失败", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "homepage-listen-"));
+  const dataFile = path.join(dir, "state.json");
+  try {
+    const local = await startSyncServer({ dataFile, host: "", token: "" });
+    await stopSyncServer(local.child);
+    await assert.rejects(startSyncServer({ dataFile, host: "0.0.0.0", token: "  " }), /必须配置 TOKEN/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

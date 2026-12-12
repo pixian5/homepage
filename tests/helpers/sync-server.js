@@ -20,9 +20,9 @@ export async function stopSyncServer(child) {
 }
 
 /** 私有数据文件、动态端口和 IPC 就绪握手共同隔离测试服务。 */
-export async function startSyncServer({ dataFile, token = "test-token", port = 0 }) {
+export async function startSyncServer({ dataFile, token = "test-token", port = 0, host = "127.0.0.1" }) {
   const child = spawn(process.execPath, [serverScript], {
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", TOKEN: token, DATA_FILE: dataFile },
+    env: { ...process.env, PORT: String(port), HOST: host, TOKEN: token, DATA_FILE: dataFile },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   let output = "";

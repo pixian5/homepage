@@ -28,8 +28,18 @@
   };
   const report = { phase: config.phase };
   try {
-    // 多个启动事件可能创建测试页，由后台为本次启动分配唯一执行资格。
-    if (!(await api.runtime.sendMessage({ type: "homepage-persistence-claim" }))) return;
+    // 恢复标签页可能先于后台监听器启动，只有收到明确布尔结果才结束认领。
+    let granted;
+    await waitFor(async () => {
+      try {
+        granted = await api.runtime.sendMessage({ type: "homepage-persistence-claim" });
+        return typeof granted === "boolean";
+      } catch (error) {
+        if (!/Receiving end does not exist|Could not establish connection/i.test(error?.message || "")) throw error;
+        return false;
+      }
+    }, "持久化测试后台就绪");
+    if (!granted) return;
     // newtab.html 的入口脚本被替换成了本运行器，这里动态加载真正的应用脚本
     await new Promise((resolve, reject) => {
       const script = document.createElement("script");

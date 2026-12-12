@@ -21,6 +21,34 @@ const cloneValue = (value) =>
   typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 
 export const ALL_BOOKMARKS_GROUP_ID = "grp_all";
+
+/** 读取每个存活节点的当前位置，供保存基线和同步投影共用。 */
+export function collectPlacementSnapshot(data) {
+  const snapshot = {};
+  for (const group of data?.groups || []) {
+    if (!group?.id || group.deletedAt || group.purgedAt) continue;
+    for (const [index, nodeId] of (Array.isArray(group.nodes) ? group.nodes : []).entries()) {
+      if (!nodeId || Object.hasOwn(snapshot, nodeId)) continue;
+      Object.defineProperty(snapshot, nodeId, {
+        value: { parentKind: "group", parentId: String(group.id), index },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  }
+  for (const [folderId, node] of Object.entries(data?.nodes || {})) {
+    if (node?.type !== "folder" || node.deletedAt || node.purgedAt) continue;
+    for (const [index, nodeId] of (Array.isArray(node.children) ? node.children : []).entries()) {
+      if (!nodeId || Object.hasOwn(snapshot, nodeId)) continue;
+      Object.defineProperty(snapshot, nodeId, {
+        value: { parentKind: "folder", parentId: folderId, index },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  }
+  return snapshot;
+}
 const LEGACY_GROUP_FOLDER_PREFIX = "fld_group_";
 
 export function getLegacyGroupFolderId(groupId) {

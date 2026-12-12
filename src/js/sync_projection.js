@@ -2,7 +2,11 @@
  * HomepageData ↔ SyncDocument 投影
  */
 
+import { collectPlacementSnapshot } from "./data-utils.js";
 import { estimateBytes } from "./shared-utils.js";
+
+export { collectPlacementSnapshot };
+
 import {
   HOMEPAGE_SCHEMA_VERSION,
   SYNC_DOC_SCHEMA,
@@ -53,25 +57,6 @@ function sortPlainObjectKeys(value) {
     sorted[key] = sortPlainObjectKeys(next);
   }
   return sorted;
-}
-
-export function collectPlacementSnapshot(data) {
-  const snapshot = {};
-  for (const group of data?.groups || []) {
-    if (!group?.id || group.deletedAt || group.purgedAt) continue;
-    for (const [index, nodeId] of (Array.isArray(group.nodes) ? group.nodes : []).entries()) {
-      if (!nodeId || snapshot[nodeId]) continue;
-      snapshot[nodeId] = { parentKind: "group", parentId: String(group.id), index };
-    }
-  }
-  for (const [folderId, node] of Object.entries(data?.nodes || {})) {
-    if (node?.type !== "folder" || node.deletedAt || node.purgedAt) continue;
-    for (const [index, nodeId] of (Array.isArray(node.children) ? node.children : []).entries()) {
-      if (!nodeId || snapshot[nodeId]) continue;
-      snapshot[nodeId] = { parentKind: "folder", parentId: folderId, index };
-    }
-  }
-  return snapshot;
 }
 
 export function stampChangedPlacementClock(data, baseline, { deviceId, now = Date.now() }) {

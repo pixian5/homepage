@@ -100,6 +100,21 @@ export function nextSyncTimestamp(wallClockNow = Date.now(), ...observed) {
   return next;
 }
 
+/** 本地与云端共用位置裁决，时间相同时用设备和目标位置保证确定性。 */
+export function comparePlacementVersion(left, right) {
+  const finiteNumber = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const leftAt = finiteNumber(left?.deletedAt || left?.updatedAt);
+  const rightAt = finiteNumber(right?.deletedAt || right?.updatedAt);
+  if (leftAt !== rightAt) return leftAt - rightAt;
+  if (!!left?.deletedAt !== !!right?.deletedAt) return left?.deletedAt ? 1 : -1;
+  const by = String(left?.updatedBy ?? "").localeCompare(String(right?.updatedBy ?? ""));
+  if (by) return by;
+  const parent = `${String(left?.parentKind ?? "")}:${String(left?.parentId ?? "")}`.localeCompare(
+    `${String(right?.parentKind ?? "")}:${String(right?.parentId ?? "")}`,
+  );
+  return parent || finiteNumber(left?.index) - finiteNumber(right?.index);
+}
+
 /** 可进入同步投影的 settings 白名单 */
 export const SYNC_SETTINGS_WHITELIST = [
   "language",

@@ -1,6 +1,7 @@
 // 仅注入临时扩展副本；使用全新浏览器配置与合成数据，不读取用户配置。
 (async () => {
   const config = globalThis.HOMEPAGE_SMOKE;
+  const dragFrame = new URL(location.href).searchParams.has("smoke-drag");
   const api = globalThis.browser || globalThis.chrome;
   const checks = [];
   const errors = [];
@@ -36,7 +37,7 @@
   let failure = null;
   try {
     const reloaded = sessionStorage.getItem("smoke-reload") === "1";
-    if (!reloaded) await api.storage.local.set({ [config.storageKey]: config.fixture });
+    if (!reloaded && !dragFrame) await api.storage.local.set({ [config.storageKey]: config.fixture });
     await new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = config.browser === "firefox" ? "js/app.ff.js" : "js/app.js";
@@ -46,6 +47,8 @@
       document.body.appendChild(script);
     });
     await waitFor(() => document.documentElement.dataset.homepageReady === "true", "首页初始化");
+    // 子页面只运行产品入口，由父页面在两份相同读取基线上派发拖拽事件。
+    if (dragFrame) return;
     checks.push("首页脚本执行");
     if (reloaded) {
       await waitFor(() => tile(), "刷新后书签恢复");
@@ -246,6 +249,96 @@
         }
         iframe.remove();
         checks.push("Popup 页面渲染与书签列表加载");
+      }
+      {
+        const data = await stored();
+        Object.assign(data.nodes, {
+          smoke_drag_item: {
+            id: "smoke_drag_item",
+            type: "item",
+            title: "并发拖拽书签",
+            url: "https://example.invalid/concurrent-drag",
+            iconType: "color",
+          },
+          smoke_drag_a: { id: "smoke_drag_a", type: "folder", title: "拖拽 A", children: [], updatedAt: 1 },
+          smoke_drag_b: { id: "smoke_drag_b", type: "folder", title: "拖拽 B", children: [], updatedAt: 1 },
+        });
+        data.groups[0].nodes.push("smoke_drag_item", "smoke_drag_a", "smoke_drag_b");
+        data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
+        await api.storage.local.set({ [config.storageKey]: data });
+        const frames = [];
+        const loadFrame = async (frame, role) => {
+          await new Promise((resolve, reject) => {
+            frame.onload = resolve;
+            frame.onerror = () => reject(new Error("拖拽子页面加载失败"));
+            frame.src = `newtab.html?smoke-drag=${role}`;
+            if (!frame.isConnected) document.body.appendChild(frame);
+          });
+          await waitFor(
+            () => frame.contentDocument?.documentElement.dataset.homepageReady === "true",
+            "拖拽子页面初始化",
+          );
+        };
+        try {
+          for (const role of ["a", "b"]) {
+            const frame = document.createElement("iframe");
+            frame.style.cssText = "position:fixed;left:-9999px;width:1000px;height:720px;";
+            frames.push(frame);
+            await loadFrame(frame, role);
+          }
+          // 两次事件在同一任务内派发，保存链在两页都已编辑后才进入异步写盘。
+          for (const [index, frame] of frames.entries()) {
+            const win = frame.contentWindow;
+            const source = frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_item"]');
+            const targetId = index === 0 ? "smoke_drag_a" : "smoke_drag_b";
+            const target = frame.contentDocument.querySelector(`#grid .tile[data-id="${targetId}"]`);
+            if (!source || !target) throw new Error("拖拽卡片未渲染");
+            const rect = target.querySelector(".tile-icon").getBoundingClientRect();
+            const transfer = new win.DataTransfer();
+            source.dispatchEvent(new win.DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
+            target.dispatchEvent(
+              new win.DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+            );
+            target.dispatchEvent(
+              new win.DragEvent("drop", {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: transfer,
+                clientX: rect.left + rect.width / 2,
+                clientY: rect.top + rect.height / 2,
+              }),
+            );
+            source.dispatchEvent(new win.DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
+          }
+          await waitFor(async () => {
+            const saved = await stored();
+            return saved.nodes.smoke_drag_a.updatedAt > 1 && saved.nodes.smoke_drag_b.updatedAt > 1;
+          }, "两页拖拽均已保存");
+          const saved = await stored();
+          const locations = [
+            ...saved.groups.map((group) => ({ id: group.id, list: group.nodes })),
+            ...Object.values(saved.nodes)
+              .filter((node) => node.type === "folder")
+              .map((node) => ({ id: node.id, list: node.children })),
+          ].flatMap(({ id, list }) => list.filter((nodeId) => nodeId === "smoke_drag_item").map(() => id));
+          if (locations.length !== 1 || !["smoke_drag_a", "smoke_drag_b"].includes(locations[0])) {
+            throw new Error(`并发拖拽归属异常：${JSON.stringify(locations)}`);
+          }
+          if (saved._syncMeta.placementClock.smoke_drag_item.parentId !== locations[0]) {
+            throw new Error("并发拖拽位置时钟与实际归属不一致");
+          }
+          for (const [index, frame] of frames.entries()) {
+            await loadFrame(frame, `reload-${index}`);
+            frame.contentDocument.querySelector(`#grid .tile[data-id="${locations[0]}"]`).click();
+            await waitFor(
+              () => frame.contentDocument.querySelector('#folderGrid .tile[data-id="smoke_drag_item"]'),
+              "重载后书签仍在获胜文件夹",
+            );
+          }
+          checks.push("扩展双页拖拽事件并发保存与重载唯一归属");
+        } finally {
+          for (const frame of frames) frame.remove();
+        }
       }
       if (errors.length) throw new Error(errors.join("；"));
       sessionStorage.setItem("smoke-checks", JSON.stringify(checks));

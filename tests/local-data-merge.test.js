@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
-import { markNodeDeleted } from "../src/js/data-utils.js";
+import { markNodeDeleted, moveNodeToFolder } from "../src/js/data-utils.js";
 import { rebaseHomepageChanges } from "../src/js/local-data-merge.js";
 import { defaultData, loadData, loadDataFromArea, saveData } from "../src/js/storage.js";
+import { mergeHomepage } from "../src/js/sync_merge.js";
+import { collectPlacementSnapshot, stampChangedPlacementClock, toSyncDocument } from "../src/js/sync_projection.js";
 
 const originalChrome = globalThis.chrome;
 afterEach(() => {
@@ -63,6 +65,91 @@ function add(data, id) {
   data.nodes[id] = { id, type: "item", title: id, url: `https://${id}.test` };
   data.groups[0].nodes.push(id);
 }
+
+function moveFixture() {
+  const data = fixture();
+  // 所有夹具时钟早于测试移动，避免当前系统时间覆盖合成的位置时钟。
+  data.lastUpdated = 1;
+  data.groups[0].updatedAt = 1;
+  data.nodes.a.updatedAt = 1;
+  data.nodes.fa = { id: "fa", type: "folder", title: "A", children: [], updatedAt: 1 };
+  data.nodes.fb = { id: "fb", type: "folder", title: "B", children: [], updatedAt: 1 };
+  data.groups[0].nodes.push("fa", "fb");
+  return data;
+}
+
+for (const order of [
+  ["a", "b"],
+  ["b", "a"],
+]) {
+  it(`两页移动同一书签时按位置时钟唯一归属，提交顺序 ${order.join("-")}`, async () => {
+    const store = mockStorage(moveFixture());
+    const pages = { a: await loadDataFromArea(), b: await loadDataFromArea() };
+    for (const [name, target, now] of [
+      ["a", "fa", 100],
+      ["b", "fb", 200],
+    ]) {
+      const baseline = collectPlacementSnapshot(pages[name]);
+      moveNodeToFolder(pages[name], "a", target);
+      stampChangedPlacementClock(pages[name], baseline, { deviceId: "dev_" + name, now });
+    }
+    assert.deepEqual(await Promise.all(order.map((name) => saveData(pages[name]))), [null, null]);
+    const saved = store.read();
+    assert.deepEqual(saved.nodes.fa.children, []);
+    assert.deepEqual(saved.nodes.fb.children, ["a"]);
+    assert.equal(saved.nodes.a.iconData, "data:image/png;base64,abc");
+    const doc = toSyncDocument(saved, { deviceId: "dev_test", docId: "doc_move", revision: 1, writtenAt: 300 });
+    assert.equal(doc.placements.filter((entry) => entry.nodeId === "a").length, 1);
+    const remote = mergeHomepage(moveFixture(), doc, { deviceId: "dev_peer", now: 400 });
+    assert.equal(remote.ok, true);
+    assert.deepEqual(remote.state.nodes.fb.children, ["a"]);
+  });
+}
+
+it("同毫秒同设备移动同书签时按目标位置稳定裁决", () => {
+  const base = moveFixture();
+  const a = structuredClone(base);
+  const b = structuredClone(base);
+  for (const [data, folder] of [
+    [a, "fa"],
+    [b, "fb"],
+  ]) {
+    moveNodeToFolder(data, "a", folder);
+    stampChangedPlacementClock(data, collectPlacementSnapshot(base), { deviceId: "dev_same", now: 100 });
+  }
+  const forward = rebaseHomepageChanges(base, a, b);
+  const reverse = rebaseHomepageChanges(base, b, a);
+  assert.deepEqual(forward.nodes.fa.children, []);
+  assert.deepEqual(forward.nodes.fb.children, ["a"]);
+  assert.deepEqual(reverse.nodes.fb.children, ["a"]);
+});
+
+it("并发互移文件夹形成环时稳定恢复根归属", () => {
+  const base = moveFixture();
+  const a = structuredClone(base);
+  const b = structuredClone(base);
+  moveNodeToFolder(a, "fa", "fb");
+  moveNodeToFolder(b, "fb", "fa");
+  stampChangedPlacementClock(a, collectPlacementSnapshot(base), { deviceId: "dev_a", now: 100 });
+  stampChangedPlacementClock(b, collectPlacementSnapshot(base), { deviceId: "dev_b", now: 200 });
+  const merged = rebaseHomepageChanges(base, a, b);
+  assert.ok(merged.groups[0].nodes.includes("fa"));
+  assert.deepEqual(merged.nodes.fa.children, ["fb"]);
+  assert.deepEqual(merged.nodes.fb.children, []);
+});
+
+it("目标文件夹已由另一页面删除时将存活书签保留在根目录", () => {
+  const base = moveFixture();
+  const a = structuredClone(base);
+  const b = structuredClone(base);
+  moveNodeToFolder(a, "a", "fa");
+  stampChangedPlacementClock(a, collectPlacementSnapshot(base), { deviceId: "dev_a", now: 100 });
+  markNodeDeleted(b, "fa", 200);
+  b.groups[0].nodes = b.groups[0].nodes.filter((id) => id !== "fa");
+  const merged = rebaseHomepageChanges(base, a, b);
+  assert.ok(merged.groups[0].nodes.includes("a"));
+  assert.ok(merged.nodes.a);
+});
 
 it("抑制窗口内 A、B、A 连续写入保留两页新增，上传图标和长标题无损", async () => {
   const store = mockStorage();

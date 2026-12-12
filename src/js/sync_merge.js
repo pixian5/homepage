@@ -5,7 +5,12 @@
 
 import { ALL_BOOKMARKS_GROUP_ID, collectReachableNodeIds, dedupeData, ensureAllBookmarksGroup } from "./data-utils.js";
 import { deepClone } from "./storage.js";
-import { HOMEPAGE_SCHEMA_VERSION, nextSyncTimestamp, SYNC_TOMBSTONE_TTL_MS } from "./sync_policy.js";
+import {
+  comparePlacementVersion,
+  HOMEPAGE_SCHEMA_VERSION,
+  nextSyncTimestamp,
+  SYNC_TOMBSTONE_TTL_MS,
+} from "./sync_policy.js";
 import { syncDocumentToHomepageShape, toSyncDocument } from "./sync_projection.js";
 import { mergeSettingsByClock, normalizeSettingsClock } from "./sync_settings.js";
 
@@ -183,23 +188,6 @@ export function mergeGroup(left, right) {
     nameUpdatedAt: name.at,
     orderUpdatedAt: order.at,
   };
-}
-
-/**
- * placement key
- */
-function comparePlacementVersion(left, right) {
-  const leftAt = mergeAsNum(left?.deletedAt || left?.updatedAt);
-  const rightAt = mergeAsNum(right?.deletedAt || right?.updatedAt);
-  if (leftAt !== rightAt) return leftAt - rightAt;
-  if (!!left?.deletedAt !== !!right?.deletedAt) return left?.deletedAt ? 1 : -1;
-  const by = mergeAsStr(left?.updatedBy).localeCompare(mergeAsStr(right?.updatedBy));
-  if (by) return by;
-  const parent = `${mergeAsStr(left?.parentKind)}:${mergeAsStr(left?.parentId)}`.localeCompare(
-    `${mergeAsStr(right?.parentKind)}:${mergeAsStr(right?.parentId)}`,
-  );
-  if (parent) return parent;
-  return mergeAsNum(left?.index) - mergeAsNum(right?.index);
 }
 
 function comparePlacementOrder(left, right) {

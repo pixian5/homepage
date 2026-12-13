@@ -214,7 +214,7 @@ var HomepageGridRenderer = (() => {
       const grid = openFolderId ? elements.folderGrid : elements.grid;
       if (resizeObserver) {
         resizeObserver.observe(elements.grid);
-        resizeObserver.observe(elements.folderGrid);
+        if (elements.folderGrid) resizeObserver.observe(elements.folderGrid);
       }
       const nodes = uniqueNodes(deps.getCurrentNodes());
       grid.replaceChildren();
@@ -265,7 +265,8 @@ var HomepageGridRenderer = (() => {
       const tileGap = tightLayout ? "2px" : mediumLayout ? "3px" : "4px";
       grid.style.setProperty("--tile-pad", tilePad);
       grid.style.setProperty("--tile-gap", tileGap);
-      grid.style.gridTemplateColumns = `repeat(${columns}, minmax(${tileSize}px, 1fr))`;
+      // 轨道允许即时收缩，窗口变化到异步重绘之间也不会把最右列推出边界。
+      grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
 
       for (const [idx, node] of nodes.entries()) {
         if (seq !== renderSeq) return;

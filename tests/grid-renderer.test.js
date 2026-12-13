@@ -285,11 +285,39 @@ describe("grid-renderer renderGrid", () => {
     globalThis.getComputedStyle = () => ({ columnGap: "22px", paddingLeft: "4px", paddingRight: "32px" });
     await renderer.renderGrid();
     assert.ok(elements.grid.style.gridTemplateColumns.startsWith("repeat(7,"));
+    assert.ok(elements.grid.style.gridTemplateColumns.includes("minmax(0, 1fr)"));
     data.settings.fixedLayout = true;
     data.settings.fixedCols = 24;
     Object.defineProperty(elements.grid, "clientWidth", { configurable: true, value: 400 });
     await renderer.renderGrid();
     assert.ok(elements.grid.style.gridTemplateColumns.startsWith("repeat(7,"));
+  });
+
+  it("容器宽度变化通过尺寸观察器重新计算列数", async () => {
+    const original = globalThis.ResizeObserver;
+    let notify;
+    const observed = [];
+    globalThis.ResizeObserver = class {
+      constructor(callback) {
+        notify = callback;
+      }
+      observe(element) {
+        observed.push(element);
+      }
+    };
+    try {
+      const { renderer, elements } = setup({ nodes: NODES, groupNodes: ["itm_a"] });
+      await renderer.renderGrid();
+      notify([{ target: elements.grid }]);
+      Object.defineProperty(elements.grid, "clientWidth", { configurable: true, value: 400 });
+      notify([{ target: elements.grid }]);
+      await new Promise((resolve) => setTimeout(resolve, 65));
+      assert.ok(observed.includes(elements.grid));
+      assert.ok(elements.grid.style.gridTemplateColumns.startsWith("repeat(2,"));
+    } finally {
+      if (original === undefined) delete globalThis.ResizeObserver;
+      else globalThis.ResizeObserver = original;
+    }
   });
   it("mounts tiles in order with layout vars applied", async () => {
     const { renderer, elements } = setup({

@@ -49,6 +49,12 @@ var HomepageBackgroundSync = (() => {
         const pending = saved[pendingKey];
         if (pending?.blocked) return { ok: false, reason: pending.blocked };
         if (!pending && !saved[SYNC_OUTBOX_KEY]?.length) return { ok: true, skipped: true };
+        // 首页存活时由页面引擎处理，避免后台与手动同步交替抢锁、反复改写状态。
+        if (api.tabs?.query && api.runtime?.getURL) {
+          const tabs = await callExtensionApi(api, api.tabs, "query", [{}]);
+          const homepage = api.runtime.getURL("newtab.html");
+          if (tabs.some((tab) => tab.url?.startsWith(homepage))) return { ok: true, deferredToPage: true };
+        }
         initSyncEngine({
           backgroundMode: true,
           getData: () => current,
@@ -140,6 +146,7 @@ var HomepageBackgroundSync = (() => {
       api.runtime?.onStartup?.addListener(() => {
         void wake().catch((error) => logger.warn("[sync] 启动恢复失败", error?.message));
       });
+      api.tabs?.onRemoved?.addListener(schedule);
       void wake().catch((error) => logger.warn("[sync] 恢复后台待办失败", error?.message));
     }
 

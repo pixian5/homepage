@@ -74,6 +74,14 @@ var HomepageSidebarResizer = (() => {
 
     function blur() {
       if (dragging) finish({ type: "blur", pointerId: dragging.id });
+      handle.classList.remove("is-hovered");
+    }
+
+    function pointerEnter() {
+      handle.classList.add("is-hovered");
+    }
+    function pointerLeave() {
+      handle.classList.remove("is-hovered");
     }
 
     function pointerDown(event) {
@@ -123,6 +131,8 @@ var HomepageSidebarResizer = (() => {
       if (started) return;
       started = true;
       handle.addEventListener("pointerdown", pointerDown);
+      handle.addEventListener("pointerenter", pointerEnter);
+      handle.addEventListener("pointerleave", pointerLeave);
       handle.addEventListener("keydown", keyDown);
       handle.addEventListener("dblclick", reset);
       doc.addEventListener("pointermove", pointerMove);
@@ -148,6 +158,9 @@ var HomepageSidebarResizer = (() => {
       dragging = null;
       doc.body.classList.remove("sidebar-resizing");
       handle.removeEventListener("pointerdown", pointerDown);
+      handle.removeEventListener("pointerenter", pointerEnter);
+      handle.removeEventListener("pointerleave", pointerLeave);
+      handle.classList.remove("is-hovered");
       handle.removeEventListener("keydown", keyDown);
       handle.removeEventListener("dblclick", reset);
       doc.removeEventListener("pointermove", pointerMove);

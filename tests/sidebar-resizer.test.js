@@ -76,6 +76,10 @@ test("恢复保存宽度，拖动即时更新且仅结束时保存", async () =>
   const { controller, layout, handle, doc, writes } = setup(240);
   await controller.start();
   assert.equal(layout["--sidebar-width"], "240px");
+  await handle.dispatch("pointerenter");
+  assert.equal(handle.classList.contains("is-hovered"), true);
+  await handle.dispatch("pointerleave");
+  assert.equal(handle.classList.contains("is-hovered"), false);
   await handle.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 200 });
   await doc.dispatch("pointermove", { pointerId: 1, clientX: 300 });
   assert.equal(layout["--sidebar-width"], "340px");

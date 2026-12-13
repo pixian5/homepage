@@ -875,9 +875,8 @@ body {
   border-radius: 2px;
   background: var(--accent);
   opacity: 0;
-  transition: opacity 0.15s ease;
 }
-.sidebar-resize-handle:hover::after,
+.sidebar-resize-handle.is-hovered::after,
 .sidebar-resize-handle:focus::after,
 .sidebar-resizing .sidebar-resize-handle::after {
   opacity: 1;

@@ -54,6 +54,24 @@ var HomepageGridRenderer = (() => {
     const createDiv = deps.createDiv || (() => document.createElement("div"));
     /** 渲染批次序号：新一轮渲染开始后，旧批次的异步图标更新作废 */
     let renderSeq = 0;
+    // 容器宽度变化也触发布局，后台页面的动画帧节流不能留下旧列宽。
+    const observedWidths = new WeakMap();
+    let resizeTimer = null;
+    const resizeObserver =
+      typeof globalThis.ResizeObserver === "function"
+        ? new ResizeObserver((entries) => {
+            let changed = false;
+            for (const { target } of entries) {
+              const width = target.clientWidth;
+              if (observedWidths.has(target) && width > 0 && observedWidths.get(target) !== width) changed = true;
+              observedWidths.set(target, width);
+            }
+            if (changed) {
+              clearTimeout(resizeTimer);
+              resizeTimer = setTimeout(() => void renderGrid(), 40);
+            }
+          })
+        : null;
     /** 主网格布局缓存：文件夹覆盖层沿用主网格列数，避免小网格重新计算 */
 
     /**
@@ -194,6 +212,10 @@ var HomepageGridRenderer = (() => {
       const elements = deps.getElements();
       const { openFolderId } = deps.getState();
       const grid = openFolderId ? elements.folderGrid : elements.grid;
+      if (resizeObserver) {
+        resizeObserver.observe(elements.grid);
+        resizeObserver.observe(elements.folderGrid);
+      }
       const nodes = uniqueNodes(deps.getCurrentNodes());
       grid.replaceChildren();
 

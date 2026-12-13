@@ -390,19 +390,22 @@
           layoutData.lastUpdated = Math.max(Date.now(), layoutData.lastUpdated + 1);
           await api.storage.local.set({ [config.storageKey]: layoutData });
           const frame = frames[0];
+          // 火狐会节流视口外 iframe 的动画帧；无界面测试将布局探针放入可绘制区域。
+          frame.style.left = "0px";
+          frame.style.top = "0px";
           await loadFrame(frame, "layout");
           for (const width of [1680, 1280, 900, 720, 375]) {
             frame.style.width = width + "px";
-            await new Promise((resolve) => setTimeout(resolve, 180));
             const grid = frame.contentDocument.getElementById("grid");
             await waitFor(() => grid.querySelector('[data-id="smoke_layout_29"]'), "缩放后卡片渲染");
-            const style = frame.contentWindow.getComputedStyle(grid);
-            const right = grid.getBoundingClientRect().left + grid.clientWidth - parseFloat(style.paddingRight);
-            if (
-              grid.scrollWidth > grid.clientWidth + 1 ||
-              [...grid.children].some((tile) => tile.getBoundingClientRect().right > right + 1)
-            )
-              throw new Error(`宽度 ${width} 下右侧卡片越界`);
+            await waitFor(() => {
+              const style = frame.contentWindow.getComputedStyle(grid);
+              const right = grid.getBoundingClientRect().left + grid.clientWidth - parseFloat(style.paddingRight);
+              return (
+                grid.scrollWidth <= grid.clientWidth + 1 &&
+                [...grid.children].every((tile) => tile.getBoundingClientRect().right <= right + 1)
+              );
+            }, `宽度 ${width} 下重绘完成且右侧卡片完整`);
           }
           checks.push("五种窗口宽度与大字号固定八列右侧完整显示");
         } finally {

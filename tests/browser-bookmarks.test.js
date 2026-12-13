@@ -29,12 +29,16 @@ function fakeDocument() {
       disabled: false,
       classList: {
         add: (name) => classes.add(name),
+        remove: (...names) => {
+          for (const name of names) classes.delete(name);
+        },
         contains: (name) => classes.has(name),
         toggle: (name, enabled) => (enabled ? classes.add(name) : classes.delete(name)),
       },
       setAttribute(name, value) {
         this.attrs[name] = value;
       },
+      getBoundingClientRect: () => ({ top: 100, bottom: 140, height: 40 }),
       appendChild(child) {
         this.children.push(child);
       },
@@ -81,6 +85,8 @@ function setup({ granted = true, supported = true } = {}) {
     requests: 0,
     expandedSidebar: 0,
     opens: [],
+    moves: [],
+    homeDrag: null,
     tree: [
       {
         id: "0",
@@ -90,9 +96,10 @@ function setup({ granted = true, supported = true } = {}) {
             parentId: "0",
             title: "书签栏",
             children: [
-              { id: "first", title: "第一条", url: "https://example.invalid/first" },
+              { id: "first", parentId: "bar", title: "第一条", url: "https://example.invalid/first" },
               {
                 id: "nested",
+                parentId: "bar",
                 title: "嵌套",
                 children: [{ id: "second", title: "第二条", url: "https://example.invalid/second" }],
               },
@@ -144,6 +151,11 @@ function setup({ granted = true, supported = true } = {}) {
     t: (key) => key,
     logger: { info() {}, warn() {} },
     openBookmark: (url, event) => state.opens.push({ url, event }),
+    getHomepageDrag: () => state.homeDrag,
+    moveAcross: (request) => {
+      state.moves.push(request);
+      return Promise.resolve();
+    },
     expandSidebar: () => {
       state.expandedSidebar++;
     },
@@ -298,15 +310,36 @@ test("读取失败可重试，过滤危险网址与分隔符，标题按文本�
   assert.equal(elements.retry.classList.contains("hidden"), true);
 });
 
-test("无书签接口的环境隐藏入口，页面恢复检查不会展开已折叠入口", async () => {
+test("授权后隐藏书签标题入口并直接显示条目，无接口环境隐藏整个区域", async () => {
   const unsupported = setup({ supported: false });
   await unsupported.controller.start();
   assert.equal(unsupported.elements.section.classList.contains("hidden"), true);
   const context = setup();
   await context.controller.start();
-  await context.elements.toggle.dispatch("click");
-  assert.equal(context.elements.panel.classList.contains("hidden"), true);
+  assert.equal(context.elements.toggle.classList.contains("hidden"), true);
+  assert.equal(context.elements.toggle.textContent.includes("浏览器书签"), false);
+  assert.equal(context.elements.panel.classList.contains("hidden"), false);
   await context.doc.dispatch("visibilitychange");
   await delay(0);
-  assert.equal(context.elements.panel.classList.contains("hidden"), true);
+  assert.equal(context.elements.panel.classList.contains("hidden"), false);
+});
+
+test("文件夹为长方形类型，网址为胶囊类型；右侧程序卡片可放到左侧空白或网址前后", async () => {
+  const context = setup();
+  await context.controller.start();
+  assert.equal(context.find("nested").classList.contains("sidebar-folder"), true);
+  assert.equal(context.find("first").classList.contains("sidebar-folder"), false);
+  assert.equal(context.find("first").dataset.nodeKind, "item");
+  context.state.homeDrag = "home_item";
+  const event = {
+    clientY: 104,
+    stopPropagation() {},
+    dataTransfer: { getData: () => "", types: ["application/x-homepage-node"] },
+  };
+  await context.find("first").dispatch("drop", event);
+  await context.elements.tree.dispatch("drop", event);
+  assert.deepEqual(context.state.moves, [
+    { direction: "to_browser", id: "home_item", targetId: "bar", index: 0 },
+    { direction: "to_browser", id: "home_item", targetId: "bar", index: undefined },
+  ]);
 });

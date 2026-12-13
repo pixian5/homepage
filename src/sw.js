@@ -11,7 +11,7 @@
  * 扩展环境自带打包资源，Service Worker 无意义且会干扰调试。
  */
 
-const RELEASE_VERSION = "27.7.0";
+const RELEASE_VERSION = "27.7.1";
 const CACHE_VERSION = "homepage-pwa-" + RELEASE_VERSION;
 
 /** 预缓存清单：页面外壳 + 样式 + 前端模块（与 scripts/firefox-modules.json 的 app 链路对应） */
@@ -85,6 +85,7 @@ const PRECACHE_URLS = [
   "js/node-ops-manager.js",
   "js/i18n-manager.js",
   "js/sidebar-manager.js",
+  "js/sidebar-resizer.js",
   "js/browser-bookmarks.js",
   "js/bookmark-transfer.js",
   "js/theme-manager.js",

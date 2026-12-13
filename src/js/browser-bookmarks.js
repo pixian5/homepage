@@ -50,9 +50,11 @@ var HomepageBrowserBookmarks = (() => {
     }
 
     function updateLabels() {
-      toggle.textContent = t("browserBookmarks.title");
+      toggle.textContent = "☆";
+      toggle.classList.toggle("hidden", granted);
       toggle.dataset.short = t("browserBookmarks.short");
       toggle.setAttribute("aria-label", t(granted ? "browserBookmarks.title" : "browserBookmarks.permission"));
+      toggle.title = t("browserBookmarks.permission");
       toggle.setAttribute("aria-expanded", String(expanded));
       toggle.disabled = busy;
       panel.classList.toggle("hidden", !expanded);
@@ -82,6 +84,8 @@ var HomepageBrowserBookmarks = (() => {
         const item = doc.createElement("li");
         const control = doc.createElement(url ? "a" : "button");
         control.className = "group-tab browser-bookmark-entry";
+        if (!url) control.classList.add("sidebar-folder");
+        control.dataset.nodeKind = url ? "item" : "folder";
         control.dataset.bookmarkId = node.id;
         control.dataset.short = (node.title || "?").slice(0, 1);
         control.textContent = node.title || (url ? url : t("browserBookmarks.untitledFolder"));
@@ -101,7 +105,7 @@ var HomepageBrowserBookmarks = (() => {
           control.classList.toggle("active", active && selectedId === node.id);
           control.addEventListener("click", () => openFolder(node.id));
         }
-        bindNativeDrag(control, node);
+        bindNativeDrag(control, node, true);
         item.appendChild(control);
         parent.appendChild(item);
       }
@@ -135,7 +139,7 @@ var HomepageBrowserBookmarks = (() => {
 
     const nativeDragType = "application/x-homepage-browser-bookmark";
     let draggedNativeId = null;
-    function bindNativeDrag(control, node) {
+    function bindNativeDrag(control, node, sidebar = false) {
       const isSystem =
         !node.parentId ||
         node.folderType ||
@@ -155,7 +159,15 @@ var HomepageBrowserBookmarks = (() => {
       control.addEventListener("dragend", () => {
         draggedNativeId = null;
       });
-      bindNativeDrop(control, () => (node.url ? node.parentId : node.id));
+      bindNativeDrop(control, (event) => {
+        if (!sidebar) return { parentId: node.url ? node.parentId : node.id };
+        const rect = control.getBoundingClientRect();
+        const offset = (event.clientY - rect.top) / Math.max(1, rect.height);
+        const siblings = findNode(node.parentId)?.children || [];
+        const nodeIndex = siblings.findIndex((child) => child.id === node.id);
+        if (!node.url && offset >= 0.25 && offset <= 0.75) return { parentId: node.id };
+        return { parentId: node.parentId, index: Math.max(0, nodeIndex) + (offset >= 0.5 ? 1 : 0) };
+      });
     }
 
     function bindNativeDrop(control, parent) {
@@ -170,22 +182,38 @@ var HomepageBrowserBookmarks = (() => {
           return;
         event.preventDefault();
         event.stopPropagation();
-        control.classList.add("drop-target");
+        const destination = parent(event);
+        control.classList.toggle("drop-target", !Number.isInteger(destination?.index));
+        control.classList.toggle(
+          "drop-before",
+          Number.isInteger(destination?.index) &&
+            event.clientY < control.getBoundingClientRect().top + control.getBoundingClientRect().height / 2,
+        );
+        control.classList.toggle(
+          "drop-after",
+          Number.isInteger(destination?.index) && !control.classList.contains("drop-before"),
+        );
         if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       });
-      control.addEventListener("dragleave", () => control.classList.remove("drop-target"));
+      const clear = () => control.classList.remove("drop-target", "drop-before", "drop-after");
+      control.addEventListener("dragleave", clear);
       control.addEventListener("drop", (event) => {
         const homeId = getHomepageDrag?.() || event.dataTransfer?.getData("application/x-homepage-node");
         const nativeId = draggedNativeId || event.dataTransfer?.getData(nativeDragType);
         if (!homeId && !nativeId) return;
         event.preventDefault();
         event.stopPropagation();
-        control.classList.remove("drop-target");
-        const parentId = parent();
-        if (!parentId) return;
+        clear();
+        const destination = parent(event);
+        if (!destination?.parentId) return;
         const action = homeId
-          ? moveAcross?.({ direction: "to_browser", id: homeId, targetId: parentId })
-          : callExtensionApi(api, api.bookmarks, "move", [nativeId, { parentId }]).then(refresh);
+          ? moveAcross?.({
+              direction: "to_browser",
+              id: homeId,
+              targetId: destination.parentId,
+              index: destination.index,
+            })
+          : callExtensionApi(api, api.bookmarks, "move", [nativeId, destination]).then(refresh);
         void Promise.resolve(action).catch((error) => {
           logger.warn("[bookmarks] 移动失败", error?.message);
           onMoveError(error);
@@ -365,7 +393,7 @@ var HomepageBrowserBookmarks = (() => {
 
     async function activate() {
       if (busy) return;
-      const sidebarWasCollapsed = !!expandSidebar?.();
+      expandSidebar?.();
       if (!granted) {
         busy = true;
         expanded = true;
@@ -386,7 +414,7 @@ var HomepageBrowserBookmarks = (() => {
         }
         return;
       }
-      expanded = sidebarWasCollapsed || !expanded;
+      expanded = true;
       updateLabels();
       if (expanded) await refresh();
     }
@@ -418,9 +446,11 @@ var HomepageBrowserBookmarks = (() => {
           if (parentId && parentId !== nativeTree[0]?.id) openFolder(parentId);
           else deactivate();
         });
-        bindNativeDrop(grid, () => selectedId || toolbarId);
+        bindNativeDrop(grid, () => ({ parentId: selectedId || toolbarId }));
       }
-      bindNativeDrop(toggle, () => toolbarId);
+      // 左侧空白也是书签栏的有效投放区，右侧卡片无需依赖标题按钮。
+      bindNativeDrop(tree, () => ({ parentId: toolbarId }));
+      bindNativeDrop(toggle, () => ({ parentId: toolbarId }));
       doc.addEventListener("visibilitychange", restore);
       listen(
         api.permissions?.onAdded,

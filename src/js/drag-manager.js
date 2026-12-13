@@ -232,7 +232,6 @@ var HomepageDragManager = (() => {
         for (const el of qsa(".group-tab", document)) el.classList.remove("drop-target");
       });
       btn.addEventListener("dragover", (e) => {
-        if (dragState && fixedAllGroup) return;
         e.preventDefault();
         if (dragState && e.dataTransfer) e.dataTransfer.dropEffect = "move";
         btn.classList.add("drop-target");
@@ -244,6 +243,11 @@ var HomepageDragManager = (() => {
         e.preventDefault();
         e.stopPropagation();
         btn.classList.remove("drop-target");
+        if (dragState && fixedAllGroup) {
+          moveDraggedNodeToRoot(dragState.id);
+          dragState = null;
+          return;
+        }
         if (dragState && !fixedAllGroup) {
           moveDraggedNodeToSidebarFolder(dragState.id, groupId);
           dragState = null;
@@ -288,14 +292,21 @@ var HomepageDragManager = (() => {
      */
     function bindGroupTabsEvents(tabsEl) {
       tabsEl.addEventListener("dragover", (e) => {
-        if (!draggingGroupId) return;
+        if (!draggingGroupId && !dragState) return;
         e.preventDefault();
-        const rect = tabsEl.getBoundingClientRect();
         const edge = 24;
-        if (e.clientY < rect.top + edge) tabsEl.scrollTop -= 16;
-        else if (e.clientY > rect.bottom - edge) tabsEl.scrollTop += 16;
+        const scroller = tabsEl.closest?.(".sidebar-navigation") || tabsEl;
+        const scrollRect = scroller.getBoundingClientRect();
+        if (e.clientY < scrollRect.top + edge) scroller.scrollTop -= 16;
+        else if (e.clientY > scrollRect.bottom - edge) scroller.scrollTop += 16;
       });
       tabsEl.addEventListener("drop", (e) => {
+        if (dragState) {
+          e.preventDefault();
+          moveDraggedNodeToRoot(dragState.id);
+          dragState = null;
+          return;
+        }
         if (!draggingGroupId) return;
         e.preventDefault();
         const rect = tabsEl.getBoundingClientRect();
@@ -305,6 +316,23 @@ var HomepageDragManager = (() => {
         else if (e.clientY > rect.bottom - edge) deps.moveGroupToIndex(draggingGroupId, total);
         for (const el of qsa(".group-tab", tabsEl)) el.classList.remove("drop-target");
       });
+    }
+
+    /** 拖到“全部”或本程序分组空白时，从原目录移到本程序根目录。 */
+    function moveDraggedNodeToRoot(id) {
+      const data = deps.getData();
+      const root =
+        data.groups.find((group) => deps.isAllBookmarksGroup(group) || deps.isAllBookmarksGroup(group.id)) ||
+        data.groups[0];
+      const node = data.nodes[id];
+      if (!node || node.deletedAt || node.purgedAt || !root || root.nodes.includes(id)) return false;
+      deps.pushBackup();
+      deps.removeNodeFromLocation(id);
+      root.nodes.push(id);
+      deps.touchPlacementContainer(root);
+      deps.queuePersist();
+      deps.render();
+      return true;
     }
 
     /** 把拖拽节点移入侧栏分组（目标分组实为根目录下的顶层文件夹） */

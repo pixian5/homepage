@@ -92,6 +92,8 @@ var HomepageSidebarManager = (() => {
         const fixedAllGroup = deps.isAllBookmarksGroup(group);
         const btn = createButton();
         btn.className = `group-tab${fixedAllGroup ? "" : " draggable"} ${group.id === activeGroupId ? "active" : ""}`;
+        if (group.type === "folder") btn.classList.add("sidebar-folder");
+        btn.dataset.nodeKind = group.type || "root";
         const label = fixedAllGroup ? group.name || group.title || "" : group.title || group.name || "";
         btn.dataset.label = label;
         btn.setAttribute("aria-label", label);

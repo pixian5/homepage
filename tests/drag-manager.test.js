@@ -159,6 +159,26 @@ function setup({ activeGroupId = "grp_all", openFolderId = null } = {}) {
 }
 
 describe("drag-manager tile events", () => {
+  it("从文件夹拖到全部或左侧空白时移动到根目录并保留唯一归属", () => {
+    const { manager, data, deps, calls } = setup();
+    data.groups[0].nodes = ["b", "fld_1"];
+    data.nodes.fld_1.children = ["a"];
+    const rootButton = fakeEl({});
+    manager.bindSidebarFolderEvents(rootButton, { groupId: "grp_all", fixedAllGroup: true });
+    manager.setDragState({ id: "a", fromFolder: "fld_1" });
+    rootButton.dispatch("drop");
+    assert.deepEqual(data.nodes.fld_1.children, []);
+    assert.ok(data.groups[0].nodes.includes("a"));
+    assert.equal(calls.persists, 1);
+    deps.removeNodeFromLocation("a");
+    data.nodes.fld_1.children.push("a");
+    const tabs = fakeEl({});
+    manager.bindGroupTabsEvents(tabs);
+    manager.setDragState({ id: "a", fromFolder: "fld_1" });
+    tabs.dispatch("drop");
+    assert.deepEqual(data.nodes.fld_1.children, []);
+    assert.equal(data.groups[0].nodes.filter((id) => id === "a").length, 1);
+  });
   it("dragstart records state and effectAllowed; dragend clears state and highlight", () => {
     const { manager } = setup();
     const tile = fakeTile("a");

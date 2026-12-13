@@ -56,6 +56,7 @@ import {
   storageArea,
 } from "./shared-utils.js";
 import { createSidebarManager } from "./sidebar-manager.js";
+import { createSidebarResizer } from "./sidebar-resizer.js";
 import {
   clearData,
   deepClone,
@@ -193,6 +194,7 @@ let openModeMgr = null;
 let toastMgr = null;
 /** 侧边栏管理器（sidebar-manager.js），init 时创建 */
 let sidebarMgr = null;
+let sidebarResizer = null;
 /** 浏览器原生书签仅作为实时侧栏视图，独立于主页同步数据。 */
 let browserBookmarks = null;
 let bookmarkTransfer = null;
@@ -275,6 +277,7 @@ function buildLanguageOptions(selectedLanguage) {
 function applyStaticI18n() {
   i18nManager.applyStaticI18n();
   browserBookmarks?.updateLabels();
+  sidebarResizer?.apply();
 }
 
 function debugLog(event, payload = {}) {
@@ -1231,6 +1234,14 @@ async function init() {
   closeFolder();
   // 先渲染 UI，图标走缓存瞬显；背景和图标重试后台异步进行，不阻塞首屏
   render();
+  sidebarResizer = createSidebarResizer({
+    layout: document.querySelector(".layout"),
+    handle: $("sidebarResizeHandle"),
+    getSettings: () => data.settings,
+    t,
+    onError: () => toast(t("sidebar.resizeSaveFailed"), "error"),
+  });
+  void sidebarResizer.start();
   browserBookmarks = createBrowserBookmarks({
     api: getChromeApi(),
     elements: {
@@ -1346,7 +1357,10 @@ async function init() {
     true,
   );
   window.addEventListener("pagehide", (event) => {
-    if (!event.persisted) browserBookmarks.stop();
+    if (!event.persisted) {
+      browserBookmarks.stop();
+      sidebarResizer.stop();
+    }
   });
   iconManager.processPendingIconFetches();
   themeMgr.loadBackground({ silent: true });

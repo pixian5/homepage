@@ -117,6 +117,8 @@ var HomepageGridRenderer = (() => {
       const icon = createDiv();
       icon.className = "tile-icon";
       const img = document.createElement("img");
+      // 图片拖动由整张卡片统一处理，避免浏览器使用图片自身的默认拖动数据。
+      img.draggable = false;
       img.alt = node.title || node.url || "";
       // 字母头像占位 → 缓存解析异步替换 → 远程失败按候选回退（完整链路见 icon-manager.js）
       const bindIcon = () =>

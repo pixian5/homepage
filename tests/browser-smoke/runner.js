@@ -55,6 +55,10 @@
     if (reloaded) {
       await waitFor(() => tile(), "刷新后书签恢复");
       if ((await stored()).settings.language !== "zh-CN") throw new Error("刷新后语言丢失");
+      await waitFor(
+        () => document.getElementById("sidebarResizeHandle").getAttribute("aria-valuenow") === "260",
+        "刷新后侧栏宽度恢复",
+      );
       checks.push(...JSON.parse(sessionStorage.getItem("smoke-checks")), "刷新后数据与语言保留");
     } else {
       if (config.browser === "chrome") {
@@ -200,12 +204,14 @@
           await api.bookmarks.remove(bookmark.id);
           await waitFor(() => !nativeNode(bookmark.id), "原生删除实时刷新");
           click("#btnToggleSidebar");
-          click("#btnBrowserBookmarks");
+          const collapsedNode = nativeNode(destination.id);
+          if (getComputedStyle(collapsedNode).display === "none") throw new Error("折叠侧栏丢失原生分组");
+          collapsedNode.click();
           await waitFor(
             () =>
               !document.body.classList.contains("sidebar-collapsed") &&
               !document.getElementById("browserBookmarksPanel").classList.contains("hidden"),
-            "折叠侧栏点击原生入口后展开",
+            "折叠侧栏点击文件夹后展开",
           );
           const homeAfter = await stored();
           if (
@@ -260,7 +266,7 @@
           "程序侧栏出现移入目录",
         );
         const importedTab = document.querySelector(`#groupTabs [data-group-id="${imported.id}"]`);
-        drag(importedTab, document.getElementById("btnBrowserBookmarks"));
+        drag(importedTab, document.getElementById("browserBookmarksTree"));
         let exported;
         await waitFor(async () => {
           exported = (await api.bookmarks.getChildren(bar.id)).find((node) => node.title === "跨区移动目录");
@@ -276,11 +282,153 @@
         click("#groupTabs [data-group-id]");
         checks.push("书签栏同级分区及文件夹双向拖动保留层级与同步墓碑");
       }
+      {
+        const nativeTree = await api.bookmarks.getTree();
+        const bar = nativeTree[0].children.find(
+          (node) => node.folderType === "bookmarks-bar" || node.id === "toolbar_____" || node.id === "1",
+        );
+        const nativeFolder = await api.bookmarks.create({ parentId: bar.id, title: "右侧拖左侧目录" });
+        const nativeLink = await api.bookmarks.create({
+          parentId: nativeFolder.id,
+          title: "浏览器右侧网址",
+          url: "https://example.invalid/right-to-left-native",
+        });
+        const topLink = await api.bookmarks.create({
+          parentId: bar.id,
+          title: "胶囊网址验收",
+          url: "https://example.invalid/capsule",
+        });
+        const sidebarNode = (id) => document.querySelector(`#browserBookmarksTree [data-bookmark-id="${id}"]`);
+        const drag = (source, target, clientY) => {
+          const transfer = new DataTransfer();
+          source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
+          target.dispatchEvent(
+            new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer, clientY }),
+          );
+          target.dispatchEvent(
+            new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer, clientY }),
+          );
+          source.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
+        };
+        try {
+          await waitFor(() => sidebarNode(topLink.id) && sidebarNode(nativeFolder.id), "左侧文件夹和网址形状准备");
+          if (getComputedStyle(document.getElementById("btnBrowserBookmarks")).display !== "none")
+            throw new Error("已授权侧栏仍显示浏览器书签标题入口");
+          if (document.querySelector(".sidebar-navigation").innerText.includes("浏览器书签"))
+            throw new Error("左侧仍显示浏览器书签文字");
+          if (
+            parseFloat(getComputedStyle(sidebarNode(nativeFolder.id)).borderRadius) >= 20 ||
+            parseFloat(getComputedStyle(sidebarNode(topLink.id)).borderRadius) < 20
+          )
+            throw new Error("文件夹长方形和网址胶囊外观不符");
+          sidebarNode(nativeFolder.id).click();
+          await waitFor(
+            () => document.querySelector(`#browserBookmarksGrid [data-id="${nativeLink.id}"] img`),
+            "浏览器右侧卡片准备",
+          );
+          const nativeImage = document.querySelector(`#browserBookmarksGrid [data-id="${nativeLink.id}"] img`);
+          if (nativeImage.draggable) throw new Error("右侧图片仍使用默认图片拖动");
+          // 从图片派发拖动，验证事件最终由整张卡片处理。
+          const destinationRect = sidebarNode(topLink.id).getBoundingClientRect();
+          drag(nativeImage, sidebarNode(topLink.id), destinationRect.top + 2);
+          await waitFor(
+            async () => (await api.bookmarks.get(nativeLink.id))[0].parentId === bar.id,
+            "浏览器右侧网址移到左侧同级",
+          );
+          const children = await api.bookmarks.getChildren(bar.id);
+          if (
+            children.findIndex((node) => node.id === nativeLink.id) >=
+            children.findIndex((node) => node.id === topLink.id)
+          )
+            throw new Error("网址前方投放顺序不符");
+          click("#groupTabs [data-group-id]");
+          click("#btnAddGroup");
+          let programFolder;
+          await waitFor(async () => {
+            programFolder = Object.values((await stored()).nodes).find(
+              (node) => node.type === "folder" && !node.children.length && node.title === "新分组",
+            );
+            return programFolder;
+          }, "本程序投放目录准备");
+          click("#btnAdd");
+          await waitFor(() => document.getElementById("fieldUrl"), "右侧网址新增窗口");
+          field("fieldUrl", "https://example.invalid/right-to-left-program");
+          field("fieldTitle", "程序右侧拖左侧");
+          field("fieldIconType", "color");
+          click("#btnSave");
+          let programLink;
+          await waitFor(async () => {
+            programLink = Object.values((await stored()).nodes).find((node) => node.title === "程序右侧拖左侧");
+            return programLink && document.querySelector(`#grid [data-id="${programLink.id}"] img`);
+          }, "程序右侧卡片准备");
+          drag(
+            document.querySelector(`#grid [data-id="${programLink.id}"] img`),
+            document.querySelector("#groupTabs [data-group-id]"),
+            0,
+          );
+          await waitFor(async () => {
+            const data = await stored();
+            return (
+              data.groups[0].nodes.includes(programLink.id) &&
+              !data.nodes[programFolder.id].children.includes(programLink.id)
+            );
+          }, "程序右侧网址拖到左侧全部");
+          click("#groupTabs [data-group-id]");
+          await waitFor(() => document.querySelector(`#grid [data-id="${programLink.id}"] img`), "根目录卡片重绘");
+          drag(
+            document.querySelector(`#grid [data-id="${programLink.id}"] img`),
+            document.getElementById("browserBookmarksTree"),
+            0,
+          );
+          let movedLink;
+          await waitFor(async () => {
+            movedLink = (await api.bookmarks.getChildren(bar.id)).find(
+              (node) => node.url === "https://example.invalid/right-to-left-program",
+            );
+            return movedLink && !(await stored()).nodes[programLink.id];
+          }, "程序右侧图片拖入左侧浏览器空白区");
+          await api.bookmarks.remove(movedLink.id);
+        } finally {
+          await api.bookmarks.remove(nativeLink.id);
+          await api.bookmarks.remove(topLink.id);
+          await api.bookmarks.removeTree(nativeFolder.id);
+          click("#groupTabs [data-group-id]");
+        }
+        checks.push("右侧图片拖入左侧文件夹根目录和网址前后，文件夹与网页形状区分");
+      }
+      {
+        const handle = document.getElementById("sidebarResizeHandle");
+        const sidebar = document.querySelector(".sidebar");
+        const before = sidebar.getBoundingClientRect().width;
+        const x = handle.getBoundingClientRect().left + 7;
+        handle.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 41, button: 0, clientX: x }),
+        );
+        document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 41, clientX: x + 80 }));
+        document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 41, clientX: x + 80 }));
+        await waitFor(
+          async () => (await api.storage.local.get("homepage_sidebar_width")).homepage_sidebar_width === before + 80,
+          "拖动宽度落盘",
+        );
+        if (Math.abs(sidebar.getBoundingClientRect().width - before - 80) > 1)
+          throw new Error("侧栏拖动未改变实际宽度");
+        await waitFor(
+          () => document.getElementById("grid").scrollWidth <= document.getElementById("grid").clientWidth + 1,
+          "调宽后右侧网格不溢出",
+        );
+        handle.focus();
+        await waitFor(() => parseFloat(getComputedStyle(handle, "::after").opacity) > 0.9, "分界线聚焦后显示");
+        handle.blur();
+        await waitFor(() => parseFloat(getComputedStyle(handle, "::after").opacity) < 0.1, "分界线离开后隐藏");
+        checks.push("侧栏分界线拖动调宽、保存及离开隐藏");
+      }
       click("#btnSettings");
       await waitFor(() => document.getElementById("settingLanguage"), "设置面板打开");
+      const previousLanguageField = document.getElementById("settingLanguage");
       field("settingLanguage", "en");
       await waitFor(() => document.querySelector("#btnAdd").textContent === "Add", "切换英文");
       await waitFor(async () => (await stored()).settings.language === "en", "英文设置落盘");
+      await waitFor(() => document.getElementById("settingLanguage") !== previousLanguageField, "英文设置表单重建完成");
       field("settingLanguage", "zh-CN");
       await waitFor(async () => (await stored()).settings.language === "zh-CN", "中文设置落盘");
       checks.push("设置打开与中英文切换落盘");
@@ -659,10 +807,9 @@
             if (width > 720 ? programRect.bottom > browserRect.top + 1 : programRect.right > browserRect.left + 1)
               throw new Error(`宽度 ${width} 下浏览器书签显示顺序异常`);
             if (width <= 720) {
-              const toggleRect = frame.contentDocument.getElementById("btnBrowserBookmarks").getBoundingClientRect();
+              const toggleRect = frame.contentDocument.getElementById("browserBookmarksPanel").getBoundingClientRect();
               const sidebarRect = frame.contentDocument.querySelector(".sidebar").getBoundingClientRect();
-              if (toggleRect.top < sidebarRect.top - 1 || toggleRect.bottom > sidebarRect.bottom + 1)
-                throw new Error(`宽度 ${width} 下浏览器书签入口被裁切`);
+              if (toggleRect.top < sidebarRect.top - 1) throw new Error(`宽度 ${width} 下浏览器书签入口被裁切`);
             }
             let metrics;
             try {

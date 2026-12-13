@@ -87,7 +87,7 @@
           });
           await waitFor(async () => (await children())[0]?.id === newest.id, "新收藏后台置顶");
           await assertOrder([newest.id, first.id, second.id]);
-          await api.bookmarks.move(newest.id, { parentId: folder.id, index: 2 });
+          await api.bookmarks.move(newest.id, { parentId: folder.id, index: (await children()).length });
           await api.bookmarks.update(newest.id, { title: "用户调整后的新收藏" });
           await new Promise((resolve) => setTimeout(resolve, 200));
           await assertOrder([first.id, second.id, newest.id]);
@@ -148,21 +148,24 @@
           try {
             for (const theme of ["light", "dark"]) {
               document.documentElement.dataset.theme = theme;
-              const panelColor = getComputedStyle(nativeNode(bookmark.id)).backgroundColor;
-              const background = panelColor.match(/[\d.]+/g).map(Number);
-              const foreground = getComputedStyle(nativeNode(bookmark.id).querySelector(".tile-title"))
-                .color.match(/[\d.]+/g)
-                .map(Number);
-              const alpha = background[3] ?? 1;
-              for (const underlying of [0, 255]) {
-                const actualBackground = background
-                  .slice(0, 3)
-                  .map((channel) => channel * alpha + underlying * (1 - alpha));
-                const first = luminance(foreground.slice(0, 3));
-                const second = luminance(actualBackground);
-                if ((Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05) < 4.5)
-                  throw new Error(`原生目录 ${theme} 主题文字对比度不足`);
-              }
+              // 卡片背景含主题过渡动画，等待实际绘制颜色稳定再检查对比度。
+              await waitFor(() => {
+                const background = getComputedStyle(nativeNode(bookmark.id))
+                  .backgroundColor.match(/[\d.]+/g)
+                  .map(Number);
+                const foreground = getComputedStyle(nativeNode(bookmark.id).querySelector(".tile-title"))
+                  .color.match(/[\d.]+/g)
+                  .map(Number);
+                const alpha = background[3] ?? 1;
+                return [0, 255].every((underlying) => {
+                  const actualBackground = background
+                    .slice(0, 3)
+                    .map((channel) => channel * alpha + underlying * (1 - alpha));
+                  const first = luminance(foreground.slice(0, 3));
+                  const second = luminance(actualBackground);
+                  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05) >= 4.5;
+                });
+              }, `原生目录 ${theme} 主题文字对比度`);
             }
           } finally {
             document.documentElement.dataset.theme = previousTheme;

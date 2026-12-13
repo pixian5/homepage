@@ -398,14 +398,29 @@
             frame.style.width = width + "px";
             const grid = frame.contentDocument.getElementById("grid");
             await waitFor(() => grid.querySelector('[data-id="smoke_layout_29"]'), "缩放后卡片渲染");
-            await waitFor(() => {
-              const style = frame.contentWindow.getComputedStyle(grid);
-              const right = grid.getBoundingClientRect().left + grid.clientWidth - parseFloat(style.paddingRight);
-              return (
-                grid.scrollWidth <= grid.clientWidth + 1 &&
-                [...grid.children].every((tile) => tile.getBoundingClientRect().right <= right + 1)
-              );
-            }, `宽度 ${width} 下重绘完成且右侧卡片完整`);
+            let metrics;
+            try {
+              await waitFor(() => {
+                const style = frame.contentWindow.getComputedStyle(grid);
+                const right = grid.getBoundingClientRect().left + grid.clientWidth - parseFloat(style.paddingRight);
+                metrics = {
+                  width,
+                  clientWidth: grid.clientWidth,
+                  scrollWidth: grid.scrollWidth,
+                  right,
+                  maxTileRight: Math.max(...[...grid.children].map((tile) => tile.getBoundingClientRect().right)),
+                  columns: style.gridTemplateColumns,
+                  inlineColumns: grid.style.gridTemplateColumns,
+                  gap: style.columnGap,
+                  padding: style.padding,
+                  innerWidth: frame.contentWindow.innerWidth,
+                  bodyWidth: frame.contentDocument.body.clientWidth,
+                };
+                return grid.scrollWidth <= grid.clientWidth + 1 && metrics.maxTileRight <= right + 1;
+              }, `宽度 ${width} 下重绘完成且右侧卡片完整`);
+            } catch (error) {
+              throw new Error(error.message + " " + JSON.stringify(metrics));
+            }
           }
           checks.push("五种窗口宽度与大字号固定八列右侧完整显示");
         } finally {

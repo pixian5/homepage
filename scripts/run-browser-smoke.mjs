@@ -187,6 +187,15 @@ export async function runBrowser(browser, options = {}) {
       manifest.background.scripts.push("js/smoke-open.js");
       await writeFile(manifestFile, JSON.stringify(manifest));
       await mkdir(path.join(profile, "extensions"));
+      if (/Firefox 115\./.test(version)) {
+        // 115 的第三版清单不会在安装时授予站点权限，模拟用户已授权本机测试站点。
+        await writeFile(
+          path.join(profile, "extension-preferences.json"),
+          JSON.stringify({
+            [manifest.browser_specific_settings.gecko.id]: { permissions: [], origins: ["http://127.0.0.1/*"] },
+          }),
+        );
+      }
       await writeFile(
         path.join(profile, "user.js"),
         [

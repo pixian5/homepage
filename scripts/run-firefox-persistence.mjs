@@ -121,7 +121,7 @@ function nextReport() {
   return reportPromise;
 }
 
-async function launch(phase, payload) {
+async function launch(phase, payload, startupRetry = 0) {
   await prepareRunner(phase, { ...payload, reportUrl: `http://127.0.0.1:${reportPort}/report` });
   const child = spawn(binary, ["--headless", "--no-remote", "--new-instance", "--profile", profile, "about:blank"], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -140,6 +140,15 @@ async function launch(phase, payload) {
   const report = await reportPromise;
   clearTimeout(timer);
   await stopBrowser(child);
+  if (
+    report.failure &&
+    startupRetry === 0 &&
+    /Failed to launch tab subprocess|VideoBridgeParent.*AbnormalShutdown/.test(output)
+  ) {
+    console.warn(`[firefox] ${phase} 内容进程启动失败，保留同一资料重启一次`);
+    nextReport();
+    return launch(phase, payload, 1);
+  }
   if (report.failure) throw new Error(`${phase} 失败：${report.failure}\n${output}`);
   results.push(report);
   console.log(JSON.stringify(report));

@@ -12,6 +12,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 网页升级回归读取前一发布的实际资源，浅克隆不包含该提交。
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

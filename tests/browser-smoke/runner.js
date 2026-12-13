@@ -13,6 +13,8 @@
   window.addEventListener("error", (event) => errors.push(event.message));
   window.addEventListener("unhandledrejection", (event) => errors.push(String(event.reason)));
   const waitFor = async (predicate, label) => {
+    // 保留最近等待步骤，浏览器整体超时时能区分具体阶段和启动故障。
+    void fetch(config.reportUrl + "/progress", { method: "POST", body: JSON.stringify({ label }) }).catch(() => {});
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       if (await predicate()) return;

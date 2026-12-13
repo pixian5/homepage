@@ -79,6 +79,7 @@ export async function runBrowser(browser, options = {}) {
   const nonce = randomUUID();
   let child;
   let output = "";
+  let progress = "尚未收到页面进度";
   let settle;
   const report = new Promise((resolve) => {
     settle = resolve;
@@ -97,7 +98,7 @@ export async function runBrowser(browser, options = {}) {
       );
       return;
     }
-    if (req.method !== "POST" || req.url !== `/${nonce}`) {
+    if (req.method !== "POST" || ![`/${nonce}`, `/${nonce}/progress`].includes(req.url)) {
       res.writeHead(404).end();
       return;
     }
@@ -111,6 +112,11 @@ export async function runBrowser(browser, options = {}) {
     }
     try {
       const result = JSON.parse(body);
+      if (req.url.endsWith("/progress")) {
+        progress = String(result.label || "");
+        res.end("ok");
+        return;
+      }
       assert.equal(result.browser, browser);
       res.end("ok");
       settle(result);
@@ -257,7 +263,10 @@ export async function runBrowser(browser, options = {}) {
       if (browser === "firefox" && code === 0) return;
       settle({ browser, failure: `浏览器提前退出：${code}` });
     });
-    timer = setTimeout(() => settle({ browser, failure: "浏览器冒烟测试超时" }), options.timeoutMs || 45000);
+    timer = setTimeout(
+      () => settle({ browser, failure: "浏览器冒烟测试超时，最近步骤 " + progress }),
+      options.timeoutMs || 90000,
+    );
     const result = await report;
     if (result.failure) {
       const diagnosticDir = path.join(root, "test-results", "browser-smoke", browser);

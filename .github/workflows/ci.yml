@@ -172,7 +172,7 @@ jobs:
           node --test tests/bundle-firefox.test.js tests/bump-version.test.js tests/types-contract.test.js
 
   firefox-minimum:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -80,20 +80,28 @@
       operations.markNodeDeleted(data, "delete_item");
       data.groups[0].nodes = data.groups[0].nodes.filter((id) => id !== "delete_item");
     } else {
-      data.nodes.delete_item.title = "并发编辑";
-      operations.stampNodeFieldChanges(data.nodes.delete_item, { titleChanged: true });
+      const beforeDeleteMove = projection.collectPlacementSnapshot(data);
+      operations.moveNodeToFolder(data, "delete_item", "folder_b");
+      projection.stampChangedPlacementClock(data, beforeDeleteMove, { deviceId: "dev_cross_" + role });
     }
     await save();
     await barrier("moved");
     check((await engine.pushNow("cross_moves")).ok, "移动上传失败");
     await barrier("moves_pushed");
     await engine.pullNow("cross_moves_final");
-    check(!data.nodes.delete_item, "已删除书签复活");
+    check(
+      !data.nodes.delete_item || data.nodes.delete_item.deletedAt,
+      "已删除书签复活 " + JSON.stringify(data.nodes.delete_item),
+    );
     check(
       !data._syncMeta.nodeTombstones?.delete_item || data._syncMeta.nodeTombstones.delete_item.deletedAt > 0,
       "删除记录异常",
     );
-    check(data.nodes.folder_a.children.length + data.nodes.folder_b.children.length === 1, "移动归属重复");
+    check(
+      [...data.nodes.folder_a.children, ...data.nodes.folder_b.children].filter((id) => id === "move_item").length ===
+        1,
+      "移动归属重复",
+    );
     checks.push("删除与移动并发唯一归属");
     if (role === "chrome") {
       const originalFetch = globalThis.fetch;

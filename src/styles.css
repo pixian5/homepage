@@ -855,6 +855,14 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#browserBookmarksPanel {
+  margin-top: 8px;
+  padding: 4px;
+  border: 1px solid var(--tile-border);
+  border-radius: 10px;
+  background: var(--panel-strong);
+  color: var(--text);
+}
 .browser-bookmark-list {
   list-style: none;
   padding: 0 0 0 10px;

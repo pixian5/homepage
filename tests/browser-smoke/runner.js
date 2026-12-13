@@ -78,6 +78,42 @@
           await api.bookmarks.update(bookmark.id, { title: "已改名 <安全文本>" });
           await waitFor(() => nativeNode(bookmark.id)?.textContent === "已改名 <安全文本>", "原生改名实时刷新");
           if (nativeNode(bookmark.id).querySelector("img")) throw new Error("原生书签标题未按文本渲染");
+          const previousTheme = document.documentElement.dataset.theme;
+          const luminance = (rgb) => {
+            const linear = rgb.map((channel) => {
+              const value = channel / 255;
+              return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+            });
+            return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+          };
+          try {
+            for (const theme of ["light", "dark"]) {
+              document.documentElement.dataset.theme = theme;
+              const panelColor = getComputedStyle(document.getElementById("browserBookmarksPanel")).backgroundColor;
+              const background = panelColor.match(/[\d.]+/g).map(Number);
+              const foreground = getComputedStyle(nativeNode(bookmark.id))
+                .color.match(/[\d.]+/g)
+                .map(Number);
+              const alpha = background[3] ?? 1;
+              for (const underlying of [0, 255]) {
+                const actualBackground = background
+                  .slice(0, 3)
+                  .map((channel) => channel * alpha + underlying * (1 - alpha));
+                const first = luminance(foreground.slice(0, 3));
+                const second = luminance(actualBackground);
+                if ((Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05) < 4.5)
+                  throw new Error(`原生目录 ${theme} 主题文字对比度不足`);
+              }
+            }
+          } finally {
+            document.documentElement.dataset.theme = previousTheme;
+          }
+          const longTitle = "很长的浏览器书签标题".repeat(12);
+          await api.bookmarks.update(bookmark.id, { title: longTitle });
+          await waitFor(() => nativeNode(bookmark.id)?.textContent === longTitle, "长书签标题刷新");
+          const nativePanel = document.getElementById("browserBookmarksPanel");
+          if (nativePanel.scrollWidth > nativePanel.clientWidth + 1) throw new Error("浏览器书签目录出现横向溢出");
+          checks.push("浏览器原生目录深浅主题对比度和长标题边界");
           const beforeIds = new Set((await api.tabs.query({})).map((tab) => tab.id));
           nativeNode(bookmark.id).dispatchEvent(
             new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),

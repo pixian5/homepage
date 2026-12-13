@@ -72,8 +72,6 @@ var HomepageGridRenderer = (() => {
             }
           })
         : null;
-    /** 主网格布局缓存：文件夹覆盖层沿用主网格列数，避免小网格重新计算 */
-
     /**
      * 构建单个卡片元素并装配全部事件（各 manager 委托）。
      * @param {object} node 节点
@@ -213,8 +211,13 @@ var HomepageGridRenderer = (() => {
       const { openFolderId } = deps.getState();
       const grid = openFolderId ? elements.folderGrid : elements.grid;
       if (resizeObserver) {
+        if (!observedWidths.has(elements.grid)) observedWidths.set(elements.grid, elements.grid.clientWidth);
         resizeObserver.observe(elements.grid);
-        if (elements.folderGrid) resizeObserver.observe(elements.folderGrid);
+        if (elements.folderGrid) {
+          if (!observedWidths.has(elements.folderGrid))
+            observedWidths.set(elements.folderGrid, elements.folderGrid.clientWidth);
+          resizeObserver.observe(elements.folderGrid);
+        }
       }
       const nodes = uniqueNodes(deps.getCurrentNodes());
       grid.replaceChildren();

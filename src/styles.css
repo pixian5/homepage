@@ -405,6 +405,7 @@ body {
 
 .tile-icon {
   width: var(--tile-icon);
+  max-width: 100%;
   height: var(--tile-icon);
   border-radius: 12px;
   display: grid;

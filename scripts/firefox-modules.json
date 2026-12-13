@@ -5,6 +5,7 @@
     "tooltip-manager.js",
     "folder-manager.js",
     "sidebar-manager.js",
+    "browser-bookmarks.js",
     "toast-manager.js",
     "open-mode-manager.js",
     "theme-manager.js",

@@ -834,11 +834,73 @@ body {
   width: 0;
   height: 0;
 }
-.sidebar .group-tabs.vertical {
+.sidebar-navigation {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+.sidebar .group-tabs.vertical {
+  overflow: visible;
+}
+
+.browser-bookmarks {
+  min-width: 0;
+  margin-top: 10px;
+}
+.browser-bookmarks > .group-tab {
+  display: block;
+  width: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.browser-bookmark-list {
+  list-style: none;
+  padding: 0 0 0 10px;
+  margin: 4px 0;
+}
+.browser-bookmark-list li {
+  min-width: 0;
+}
+.browser-bookmark-entry {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.browser-bookmark-entry:hover,
+.browser-bookmark-entry:focus-visible {
+  background: var(--control-bg, rgba(22, 28, 38, 0.6));
+}
+.browser-bookmark-folder::before {
+  content: "▸";
+  display: inline-block;
+  width: 1em;
+}
+.browser-bookmark-folder[aria-expanded="true"]::before {
+  content: "▾";
+}
+.browser-bookmark-status,
+.browser-bookmark-empty {
+  padding: 8px 6px;
+  margin: 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.sidebar-collapsed #browserBookmarksPanel {
+  display: none;
 }
 
 .sidebar > .add-group {

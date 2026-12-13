@@ -43,7 +43,17 @@
     <div class="layout">
       <aside class="sidebar" aria-label="分组">
         <button id="recentTab" class="group-tab recent-tab">历史</button>
-        <div id="groupTabs" class="group-tabs vertical"></div>
+        <div class="sidebar-navigation">
+          <div id="groupTabs" class="group-tabs vertical"></div>
+          <section id="browserBookmarks" class="browser-bookmarks hidden">
+            <button id="btnBrowserBookmarks" class="group-tab" type="button" aria-expanded="false" aria-controls="browserBookmarksPanel">浏览器书签</button>
+            <div id="browserBookmarksPanel" class="hidden">
+              <p id="browserBookmarksStatus" class="browser-bookmark-status" role="status"></p>
+              <button id="btnRetryBrowserBookmarks" class="icon-btn hidden" type="button">重试</button>
+              <nav id="browserBookmarksTree" aria-label="浏览器书签"></nav>
+            </div>
+          </section>
+        </div>
         <button id="btnAddGroup" class="icon-btn add-group">新增分组</button>
         <button id="btnToggleSidebar" class="icon-btn add-group toggle-btn">收起</button>
       </aside>

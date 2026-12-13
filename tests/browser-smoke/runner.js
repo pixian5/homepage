@@ -55,6 +55,68 @@
       if ((await stored()).settings.language !== "zh-CN") throw new Error("刷新后语言丢失");
       checks.push(...JSON.parse(sessionStorage.getItem("smoke-checks")), "刷新后数据与语言保留");
     } else {
+      {
+        const homeBefore = await stored();
+        const nativeNode = (id) => document.querySelector(`#browserBookmarksTree [data-bookmark-id="${id}"]`);
+        await waitFor(() => !document.getElementById("browserBookmarks").classList.contains("hidden"), "原生书签入口");
+        const nativeTree = await api.bookmarks.getTree();
+        const parent = nativeTree[0].children.find((node) => !node.url && !node.unmodifiable);
+        if (!parent) throw new Error("测试浏览器缺少可写书签根目录");
+        const folder = await api.bookmarks.create({ parentId: parent.id, title: "原生书签实时验收" });
+        const destination = await api.bookmarks.create({ parentId: parent.id, title: "实时移动目录" });
+        const bookmark = await api.bookmarks.create({
+          parentId: folder.id,
+          title: "浏览器实时书签",
+          url: config.pageUrl,
+        });
+        try {
+          await waitFor(() => nativeNode(parent.id), "原生系统目录出现");
+          if (nativeNode(parent.id).getAttribute("aria-expanded") !== "true") nativeNode(parent.id).click();
+          await waitFor(() => nativeNode(folder.id), "原生新增文件夹实时出现");
+          nativeNode(folder.id).click();
+          await waitFor(() => nativeNode(bookmark.id), "原生新增书签实时出现");
+          await api.bookmarks.update(bookmark.id, { title: "已改名 <安全文本>" });
+          await waitFor(() => nativeNode(bookmark.id)?.textContent === "已改名 <安全文本>", "原生改名实时刷新");
+          if (nativeNode(bookmark.id).querySelector("img")) throw new Error("原生书签标题未按文本渲染");
+          const beforeIds = new Set((await api.tabs.query({})).map((tab) => tab.id));
+          nativeNode(bookmark.id).dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
+          );
+          let openedTab;
+          await waitFor(async () => {
+            openedTab = (await api.tabs.query({})).find((tab) => !beforeIds.has(tab.id) && tab.url === config.pageUrl);
+            return openedTab;
+          }, "原生书签使用修饰键打开新标签");
+          await api.tabs.remove(openedTab.id);
+          await api.bookmarks.move(bookmark.id, { parentId: destination.id, index: 0 });
+          await waitFor(() => !nativeNode(bookmark.id), "书签移动后旧目录即时移除");
+          nativeNode(destination.id).click();
+          await waitFor(() => nativeNode(bookmark.id), "移动后新目录显示书签");
+          if (!nativeNode(destination.id).nextElementSibling?.contains(nativeNode(bookmark.id)))
+            throw new Error("原生书签移动后归属异常");
+          await api.bookmarks.remove(bookmark.id);
+          await waitFor(() => !nativeNode(bookmark.id), "原生删除实时刷新");
+          click("#btnToggleSidebar");
+          click("#btnBrowserBookmarks");
+          await waitFor(
+            () =>
+              !document.body.classList.contains("sidebar-collapsed") &&
+              !document.getElementById("browserBookmarksPanel").classList.contains("hidden"),
+            "折叠侧栏点击原生入口后展开",
+          );
+          const homeAfter = await stored();
+          if (
+            JSON.stringify(homeBefore.nodes) !== JSON.stringify(homeAfter.nodes) ||
+            JSON.stringify(homeBefore.groups) !== JSON.stringify(homeAfter.groups)
+          )
+            throw new Error("实时浏览器书签意外写入主页书签库");
+        } finally {
+          await api.bookmarks.removeTree(folder.id);
+          await api.bookmarks.removeTree(destination.id);
+        }
+        await waitFor(() => !nativeNode(folder.id) && !nativeNode(destination.id), "原生目录删除刷新");
+        checks.push("浏览器原生书签实时增删改移、目录展开与点击打开");
+      }
       click("#btnSettings");
       await waitFor(() => document.getElementById("settingLanguage"), "设置面板打开");
       field("settingLanguage", "en");

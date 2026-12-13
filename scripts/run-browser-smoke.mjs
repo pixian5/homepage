@@ -164,6 +164,13 @@ export async function runBrowser(browser, options = {}) {
     );
     const manifestFile = path.join(extension, "manifest.json");
     const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
+    if (!options.runner) {
+      // 隔离资料预授予书签权限，真实接口回归无需操作系统权限弹窗。
+      manifest.permissions.push("bookmarks");
+      manifest.optional_permissions = manifest.optional_permissions?.filter((permission) => permission !== "bookmarks");
+      if (!manifest.optional_permissions?.length) delete manifest.optional_permissions;
+      await writeFile(manifestFile, JSON.stringify(manifest));
+    }
     let args;
     if (browser === "chrome") {
       const background = path.join(extension, manifest.background.service_worker);

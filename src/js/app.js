@@ -3,6 +3,7 @@ import { bindAppDomEvents } from "./app-events-binder.js";
 import { createAppReloadCoordinator, resolveActiveGroupId } from "./app-reload-coordinator.js";
 import { getBingWallpaper } from "./bing-wallpaper.js";
 import { bookmarksToHomepageData, exportNetscapeBookmarksHtml, parseNetscapeBookmarksHtml } from "./bookmark-html.js";
+import { createBrowserBookmarks } from "./browser-bookmarks.js";
 import { pruneUnusedCachesQuietly } from "./cache-cleaner.js";
 import { createCommandPalette } from "./command-palette.js";
 import { createContextMenuManager } from "./context-menu.js";
@@ -191,6 +192,8 @@ let openModeMgr = null;
 let toastMgr = null;
 /** 侧边栏管理器（sidebar-manager.js），init 时创建 */
 let sidebarMgr = null;
+/** 浏览器原生书签仅作为实时侧栏视图，独立于主页同步数据。 */
+let browserBookmarks = null;
 /** 文件夹覆盖层管理器（folder-manager.js），init 时创建 */
 let folderMgr = null;
 /** Tooltip 提示管理器（tooltip-manager.js），模块加载即建 */
@@ -268,7 +271,8 @@ function buildLanguageOptions(selectedLanguage) {
 }
 
 function applyStaticI18n() {
-  return i18nManager.applyStaticI18n();
+  i18nManager.applyStaticI18n();
+  browserBookmarks?.updateLabels();
 }
 
 function debugLog(event, payload = {}) {
@@ -1222,6 +1226,31 @@ async function init() {
   closeFolder();
   // 先渲染 UI，图标走缓存瞬显；背景和图标重试后台异步进行，不阻塞首屏
   render();
+  browserBookmarks = createBrowserBookmarks({
+    api: getChromeApi(),
+    elements: {
+      section: $("browserBookmarks"),
+      toggle: $("btnBrowserBookmarks"),
+      panel: $("browserBookmarksPanel"),
+      tree: $("browserBookmarksTree"),
+      status: $("browserBookmarksStatus"),
+      retry: $("btnRetryBrowserBookmarks"),
+    },
+    t,
+    openBookmark: (url, event) => openModeMgr.openCard(url, event),
+    expandSidebar: () => {
+      if (data.settings.sidebarCollapsed) {
+        data.settings.sidebarCollapsed = false;
+        sidebarMgr.applySidebarState();
+        queuePersist();
+        return true;
+      }
+    },
+  });
+  void browserBookmarks.start();
+  window.addEventListener("pagehide", (event) => {
+    if (!event.persisted) browserBookmarks.stop();
+  });
   iconManager.processPendingIconFetches();
   themeMgr.loadBackground({ silent: true });
   retryFailedIconsIfDue(data.settings);

@@ -377,8 +377,8 @@
           await waitFor(() => document.querySelector(`#grid [data-id="${programLink.id}"] img`), "根目录卡片重绘");
           drag(
             document.querySelector(`#grid [data-id="${programLink.id}"] img`),
-            document.getElementById("browserBookmarksTree"),
-            0,
+            sidebarNode(topLink.id),
+            sidebarNode(topLink.id).getBoundingClientRect().bottom - 2,
           );
           let movedLink;
           await waitFor(async () => {
@@ -386,7 +386,13 @@
               (node) => node.url === "https://example.invalid/right-to-left-program",
             );
             return movedLink && !(await stored()).nodes[programLink.id];
-          }, "程序右侧图片拖入左侧浏览器空白区");
+          }, "程序右侧图片拖入左侧网址后方");
+          const inserted = await api.bookmarks.getChildren(bar.id);
+          if (
+            inserted.findIndex((node) => node.id === movedLink.id) !==
+            inserted.findIndex((node) => node.id === topLink.id) + 1
+          )
+            throw new Error("程序右侧网址投放后位置不符");
           await api.bookmarks.remove(movedLink.id);
         } finally {
           await api.bookmarks.remove(nativeLink.id);

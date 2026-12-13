@@ -243,7 +243,13 @@ export async function runBrowser(browser, options = {}) {
     });
     timer = setTimeout(() => settle({ browser, failure: "浏览器冒烟测试超时" }), options.timeoutMs || 45000);
     const result = await report;
-    if (result.failure) throw new Error(`${result.failure}\n${output}`);
+    if (result.failure) {
+      const diagnosticDir = path.join(root, "test-results", "browser-smoke", browser);
+      await mkdir(diagnosticDir, { recursive: true });
+      await writeFile(path.join(diagnosticDir, "browser.log"), output);
+      await writeFile(path.join(diagnosticDir, "report.json"), JSON.stringify(result, null, 2));
+      throw new Error(`${result.failure}\n${output}`);
+    }
     if (options.afterReport) await options.afterReport(result, config);
     console.log(JSON.stringify(result));
     return result;

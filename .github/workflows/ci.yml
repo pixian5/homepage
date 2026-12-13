@@ -146,6 +146,14 @@ jobs:
             dist/safari.zip
           if-no-files-found: error
 
+      - name: Upload browser failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-diagnostics
+          path: test-results/
+          if-no-files-found: ignore
+
   windows-build:
     runs-on: windows-latest
     steps:
@@ -162,3 +170,22 @@ jobs:
           & .\dist\build.cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test tests/bundle-firefox.test.js tests/bump-version.test.js tests/types-contract.test.js
+
+  firefox-minimum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci --no-audit --no-fund
+      - run: SKIP_BUMP=1 npm run build
+      - uses: browser-actions/setup-firefox@v1
+        id: firefox
+        with:
+          firefox-version: beta-115.0b9
+      - name: Verify minimum supported Firefox
+        env:
+          FIREFOX_E2E_BINARY: ${{ steps.firefox.outputs.firefox-path }}
+        run: npm run test:browser-smoke -- firefox

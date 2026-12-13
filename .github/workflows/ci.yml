@@ -186,7 +186,7 @@ jobs:
       - uses: browser-actions/setup-firefox@v1
         id: firefox
         with:
-          firefox-version: beta-115.0b9
+          firefox-version: devedition-115.0b9
       - name: Verify minimum supported Firefox
         env:
           FIREFOX_E2E_BINARY: ${{ steps.firefox.outputs.firefox-path }}

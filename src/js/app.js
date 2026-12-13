@@ -1297,7 +1297,13 @@ async function init() {
     });
   });
   $("btnCancelBookmarkTransfer").addEventListener("click", () => {
-    void bookmarkTransfer?.cancel().then(() => $("bookmarkTransferStatus").classList.add("hidden"));
+    void bookmarkTransfer
+      ?.cancel()
+      .then(() => $("bookmarkTransferStatus").classList.add("hidden"))
+      .catch((error) => {
+        console.warn("[bookmarks] 保留副本操作失败", error?.message);
+        toast(t("browserBookmarks.moveFailed"), "error");
+      });
   });
   document.addEventListener(
     "click",

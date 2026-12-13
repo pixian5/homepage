@@ -158,7 +158,7 @@ var HomepageBookmarkTransfer = (() => {
           await writeJournal(journal);
         } catch (error) {
           // 记录失败时撤销刚创建的空节点，来源仍完整保留。
-          await call(source.type === "folder" ? "removeTree" : "remove", [id]);
+          await call("remove", [id]);
           delete journal.created[source.id];
           throw error;
         }

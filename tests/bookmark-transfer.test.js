@@ -226,3 +226,26 @@ test("浏览器来源读取失败不当作已删除，系统目录与不安全�
   );
   assert.ok(find("native_folder"));
 });
+
+test("新建目录后日志保存失败，仅移除空目录，期间新增的浏览器内容保留", async () => {
+  const context = fixture();
+  const originalSet = context.api.storage.local.set;
+  let journalWrites = 0;
+  context.api.storage.local.set = (values, callback) => {
+    if (values.homepage_bookmark_transfer) journalWrites++;
+    if (journalWrites === 2) {
+      const created = context.find("1").children.find((node) => node.title === "默认");
+      created.children.push({
+        id: "concurrent_native",
+        parentId: created.id,
+        title: "同时新增",
+        url: "https://example.invalid/concurrent",
+      });
+      return Promise.reject(new Error("journal write failed"));
+    }
+    return originalSet(values, callback);
+  };
+  await assert.rejects(context.controller.move({ direction: "to_browser", id: "home", targetId: "1" }));
+  assert.ok(context.homepage().nodes.home);
+  assert.ok(context.find("concurrent_native"));
+});

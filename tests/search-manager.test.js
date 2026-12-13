@@ -111,6 +111,21 @@ describe("filterTilesByQuery (pure)", () => {
 });
 
 describe("createSearchManager", () => {
+  it("中文输入法组合结束后更新查询且回车不误触外部搜索", () => {
+    const queries = [];
+    const { manager, input, calls } = makeSetup({ onQueryChanged: (query) => queries.push(query) });
+    manager.bind();
+    input.dispatch("compositionstart");
+    input.value = "重庆";
+    input.dispatch("input");
+    input.dispatch("keydown", { key: "Enter", isComposing: true });
+    assert.equal(calls.opened.length, 0);
+    assert.deepEqual(queries, []);
+    input.dispatch("compositionend");
+    assert.deepEqual(queries, ["重庆"]);
+    input.dispatch("keydown", { key: "Escape" });
+    assert.deepEqual(queries, ["重庆", ""]);
+  });
   it("filters tiles live on input and restores everything when cleared", () => {
     const { manager, input, tiles } = makeSetup();
     input.value = "github";

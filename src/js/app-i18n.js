@@ -11,6 +11,8 @@ export const APP_SUPPORTED_LANGUAGES = [
 
 const I18N = {
   "zh-CN": {
+    "search.noResults": "没有匹配的书签",
+    "settings.sync.tooLarge": "同步内容超过服务器 {size} MB 上限，本机修改已保留，请调整服务器容量后重试",
     "settings.sync.pendingCount": "待上传 {count} 项",
     "settings.sync.nextRetry": "下次重试 {time}",
     "settings.sync.diagnosticsExport": "导出诊断",
@@ -357,6 +359,8 @@ const I18N = {
     "settings.sync.health.snapshots": "{count} 份快照",
   },
   "zh-TW": {
+    "search.noResults": "沒有符合的書籤",
+    "settings.sync.tooLarge": "同步內容超過伺服器 {size} MB 上限，本機修改已保留，請調整容量後重試",
     "settings.sync.pendingCount": "待上傳 {count} 項",
     "settings.sync.nextRetry": "下次重試 {time}",
     "settings.sync.diagnosticsExport": "匯出診斷",
@@ -632,6 +636,9 @@ const I18N = {
     "settings.sync.health.snapshots": "{count} 份快照",
   },
   en: {
+    "search.noResults": "No matching bookmarks",
+    "settings.sync.tooLarge":
+      "Sync content exceeds the server limit of {size} MB. Local changes are saved. Adjust server capacity and retry.",
     "settings.sync.pendingCount": "{count} pending uploads",
     "settings.sync.nextRetry": "Next retry {time}",
     "settings.sync.diagnosticsExport": "Export diagnostics",

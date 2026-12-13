@@ -107,7 +107,9 @@ var HomepageDragManager = (() => {
       if (!tiles.length) return 0;
       const rects = tiles.map((tile) => toPlainRect(tile.getBoundingClientRect()));
       const { index } = findNearestRect(rects, x, y);
-      return index + (shouldInsertAfter(rects[index], x, y) ? 1 : 0);
+      const originalIndex = Number(tiles[index].dataset?.index);
+      const base = Number.isFinite(originalIndex) ? originalIndex : index;
+      return base + (shouldInsertAfter(rects[index], x, y) ? 1 : 0);
     }
 
     /**

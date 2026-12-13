@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "我的首页",
-  "version": "27.6.6",
+  "version": "27.6.7",
   "description": "自定义新标签页",
   "action": {
     "default_title": "保存当前网页",
@@ -15,7 +15,7 @@
     "type": "module",
     "persistent": false
   },
-  "permissions": ["storage", "unlimitedStorage", "scripting", "tabs", "activeTab", "nativeMessaging"],
+  "permissions": ["storage", "unlimitedStorage", "scripting", "tabs", "activeTab", "nativeMessaging", "alarms"],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: https: http:; connect-src * https: http:;"

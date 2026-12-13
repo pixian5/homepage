@@ -39,7 +39,7 @@
  * @property {string} [syncE2eePassphrase]
  * @property {string} [syncDeviceId]
  * @property {string} [syncDeviceSecret]
- * @property {string} [syncDeviceServerUrl]
+ * @property {string} [syncDeviceSecretUrl]
  * @property {number} [maxBackups]
  * @property {boolean} [keyboardNav]
  * @property {string} [lastActiveGroupId]
@@ -142,7 +142,7 @@
  *   contentHash?: string,
  *   settingsClock?: Record<string, { updatedAt: number, updatedBy: string }>,
  *   placementClock?: Record<string, PlacementClock>,
- *   nodeTombstones?: Record<string, number>,
+ *   nodeTombstones?: Record<string, Node>,
  * }} [_syncMeta]
  */
 
@@ -179,5 +179,6 @@
  * @property {string} lastRemoteEtag
  * @property {number} lastRemoteEpoch
  * @property {number} bytesEstimate
+ * @property {number} maxRequestBytes
  * @property {'http'} transport
  */

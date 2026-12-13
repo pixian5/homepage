@@ -1,6 +1,6 @@
 {
   "name": "newtab-extension",
-  "version": "27.6.6",
+  "version": "27.6.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "test": "node scripts/run-tests.mjs",
     "test:web-storage": "node scripts/run-web-storage-e2e.mjs",
     "test:sync-e2e": "node scripts/run-browser-sync-e2e.mjs",
+    "test:cross-browser-sync": "node scripts/run-isolated-cross-browser-sync.mjs",
     "clean:safari-registrations": "node scripts/clean-safari-homepage-registrations.mjs",
     "sync-server": "node scripts/sync-server.mjs",
     "test:browser-smoke": "node scripts/run-browser-smoke.mjs",

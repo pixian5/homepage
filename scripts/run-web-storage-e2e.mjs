@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -42,6 +42,18 @@ let pwaVersion = 1;
 let pwaMissing = false;
 let pwaOffline = false;
 const pwaPrefix = `/${nonce}/pwa/`;
+const releaseSources = new Map();
+async function releaseSource(file) {
+  const key = pwaVersion + ":" + file;
+  if (!releaseSources.has(key))
+    releaseSources.set(
+      key,
+      pwaVersion === 1
+        ? execFileSync("git", ["show", "ed9f7bc:src/" + file], { cwd: root, maxBuffer: 4 * 1024 * 1024 })
+        : await readFile(path.join(root, "src", file)),
+    );
+  return releaseSources.get(key);
+}
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
@@ -64,19 +76,27 @@ const server = createServer(async (req, res) => {
       }
       if (file === "sw.js") {
         res.setHeader("Content-Type", "text/javascript");
-        const worker = await readFile(path.join(root, "src/sw.js"), "utf8");
-        res.end(worker.replace(/const RELEASE_VERSION = "[^"]+";/, `const RELEASE_VERSION = "99.0.${pwaVersion}";`));
+        res.end(await releaseSource(file));
       } else if (file === "newtab.html") {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
+        const html = (await releaseSource(file)).toString("utf8");
         res.end(
-          '<!doctype html><title>PWA release probe</title><script type="module" src="/tests/web-storage-e2e/pwa-probe.js"></script>',
+          html
+            .replace("<html lang=", `<html data-probe-release="${pwaVersion}" lang=`)
+            .replace('src="js/app.js"', 'src="/tests/web-storage-e2e/pwa-probe.js"'),
         );
-      } else if (file.endsWith(".js")) {
-        res.setHeader("Content-Type", "text/javascript");
-        res.end(`export const release = ${pwaVersion};`);
       } else {
-        res.setHeader("Content-Type", file.endsWith(".css") ? "text/css" : "application/octet-stream");
-        res.end("synthetic release asset");
+        res.setHeader(
+          "Content-Type",
+          file.endsWith(".js")
+            ? "text/javascript"
+            : file.endsWith(".css")
+              ? "text/css"
+              : file.endsWith(".webmanifest")
+                ? "application/manifest+json"
+                : "application/octet-stream",
+        );
+        res.end(await releaseSource(file));
       }
       return;
     }
@@ -97,9 +117,23 @@ const server = createServer(async (req, res) => {
       );
       return;
     }
+    if (url.pathname === `/${nonce}/app`) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      const html = await readFile(path.join(root, "src/newtab.html"), "utf8");
+      res.end(
+        html
+          .replace('href="styles.css"', 'href="/src/styles.css"')
+          .replace('href="manifest.webmanifest"', 'href="/src/manifest.webmanifest"')
+          .replace('src="js/error-bootstrap.js"', 'src="/src/js/error-bootstrap.js"')
+          .replace('src="js/app.js"', 'src="/tests/web-storage-e2e/app-probe.js"'),
+      );
+      return;
+    }
     if (
       req.method !== "GET" ||
-      !/^\/(src\/(js\/[^/]+\.js|styles\.css)|tests\/web-storage-e2e\/(runner|pwa-probe)\.js)$/.test(url.pathname)
+      !/^\/(src\/(js\/[^/]+\.js|styles\.css|manifest\.webmanifest|logo\.png)|tests\/web-storage-e2e\/(runner|pwa-probe|app-probe)\.js)$/.test(
+        url.pathname,
+      )
     ) {
       res.writeHead(404).end();
       return;
@@ -146,7 +180,7 @@ try {
   child.once("close", (code, signal) => {
     resolveReport({ ok: false, error: `浏览器在返回报告前退出（${signal ?? code}）\n${output}` });
   });
-  timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 55000);
+  timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 150000);
   const result = await report;
   assert.equal(result.ok, true, JSON.stringify(result));
   console.log(JSON.stringify({ browser: binary, ...result }, null, 2));

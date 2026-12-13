@@ -37,6 +37,7 @@ const ROOT = path.resolve(__dirname, "..");
 const PORT = process.env.PORT === "0" ? 0 : Number(process.env.PORT) || 8787;
 const HOST = String(process.env.HOST || "").trim() || "127.0.0.1";
 const TOKEN = String(process.env.TOKEN || "").trim();
+const MAX_REQUEST_BYTES = parseNonNegativeInt(process.env.MAX_REQUEST_BYTES, 16 * 1024 * 1024) || 16 * 1024 * 1024;
 // 未配置令牌时仅供本机开发，在读盘或监听前阻止误配置。
 if (!TOKEN && !["127.0.0.1", "::1", "localhost"].includes(HOST.toLowerCase())) {
   console.error("[sync-server] 非本机监听地址必须配置 TOKEN，已取消启动");
@@ -157,7 +158,7 @@ function buildCorsHeaders(req) {
   const base = {
     "Access-Control-Allow-Methods": "GET, PUT, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, If-Match, Idempotency-Key, X-Sync-Epoch",
-    "Access-Control-Expose-Headers": "ETag, X-Sync-Revision, X-Sync-Epoch",
+    "Access-Control-Expose-Headers": "ETag, X-Sync-Revision, X-Sync-Epoch, X-Sync-Max-Bytes",
   };
   if (ALLOWED_ORIGINS.size === 0) {
     return { ...base, "Access-Control-Allow-Origin": "*", allowed: true };
@@ -185,10 +186,11 @@ function json(res, status, body, extraHeaders = {}) {
     corsHeaders["Access-Control-Allow-Methods"] = "GET, PUT, POST, OPTIONS";
     corsHeaders["Access-Control-Allow-Headers"] =
       "Content-Type, Authorization, If-Match, Idempotency-Key, X-Sync-Epoch";
-    corsHeaders["Access-Control-Expose-Headers"] = "ETag, X-Sync-Revision, X-Sync-Epoch";
+    corsHeaders["Access-Control-Expose-Headers"] = "ETag, X-Sync-Revision, X-Sync-Epoch, X-Sync-Max-Bytes";
   }
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
+    "X-Sync-Max-Bytes": String(MAX_REQUEST_BYTES),
     ...corsHeaders,
     ...extraHeaders,
   });
@@ -671,7 +673,7 @@ function withDeviceTouched(devices, deviceId, { now = Date.now(), confirmedRevis
   return normalizeDevices({ ...devices, [id]: next });
 }
 
-function readBody(req, limit = 2 * 1024 * 1024) {
+function readBody(req, limit = MAX_REQUEST_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -681,8 +683,10 @@ function readBody(req, limit = 2 * 1024 * 1024) {
       size += c.length;
       if (size > limit) {
         settled = true;
-        reject(new Error("body_too_large"));
-        req.destroy();
+        const error = new Error("payload_too_large");
+        error.maxRequestBytes = limit;
+        reject(error);
+        // 继续消耗请求，保证客户端能收到明确的 413，连接保持可用。
         return;
       }
       chunks.push(c);
@@ -753,6 +757,7 @@ const server = createServer(async (req, res) => {
       tombstoneCount: state ? Object.keys(state.deletions || {}).length : 0,
       reclaimCandidatesCount: state ? computeReclaimCandidates(state).length : 0,
       protocol: SERVER_PROTOCOL,
+      maxRequestBytes: MAX_REQUEST_BYTES,
     });
     return;
   }
@@ -803,7 +808,10 @@ const server = createServer(async (req, res) => {
     try {
       raw = await readBody(req, 16 * 1024);
     } catch (e) {
-      json(res, e.message === "body_too_large" ? 413 : 400, { error: e.message || "bad_body" });
+      json(res, e.message === "payload_too_large" ? 413 : 400, {
+        error: e.message || "bad_body",
+        maxRequestBytes: e.maxRequestBytes,
+      });
       return;
     }
     let body;
@@ -871,7 +879,10 @@ const server = createServer(async (req, res) => {
     try {
       raw = await readBody(req, 64 * 1024);
     } catch (e) {
-      json(res, e.message === "body_too_large" ? 413 : 400, { error: e.message || "bad_body" });
+      json(res, e.message === "payload_too_large" ? 413 : 400, {
+        error: e.message || "bad_body",
+        maxRequestBytes: e.maxRequestBytes,
+      });
       return;
     }
     let body;
@@ -965,7 +976,10 @@ const server = createServer(async (req, res) => {
     try {
       raw = await readBody(req, 16 * 1024);
     } catch (e) {
-      json(res, e.message === "body_too_large" ? 413 : 400, { error: e.message || "bad_body" });
+      json(res, e.message === "payload_too_large" ? 413 : 400, {
+        error: e.message || "bad_body",
+        maxRequestBytes: e.maxRequestBytes,
+      });
       return;
     }
     let body;
@@ -1028,7 +1042,10 @@ const server = createServer(async (req, res) => {
     try {
       raw = await readBody(req, 16 * 1024);
     } catch (e) {
-      json(res, e.message === "body_too_large" ? 413 : 400, { error: e.message || "bad_body" });
+      json(res, e.message === "payload_too_large" ? 413 : 400, {
+        error: e.message || "bad_body",
+        maxRequestBytes: e.maxRequestBytes,
+      });
       return;
     }
     let body = {};
@@ -1126,7 +1143,10 @@ const server = createServer(async (req, res) => {
     try {
       raw = await readBody(req, 64 * 1024);
     } catch (e) {
-      json(res, e.message === "body_too_large" ? 413 : 400, { error: e.message || "bad_body" });
+      json(res, e.message === "payload_too_large" ? 413 : 400, {
+        error: e.message || "bad_body",
+        maxRequestBytes: e.maxRequestBytes,
+      });
       return;
     }
     let body = {};
@@ -1300,7 +1320,10 @@ const server = createServer(async (req, res) => {
     try {
       raw = await readBody(req);
     } catch (e) {
-      json(res, e.message === "body_too_large" ? 413 : 400, { error: e.message || "bad_body" });
+      json(res, e.message === "payload_too_large" ? 413 : 400, {
+        error: e.message || "bad_body",
+        maxRequestBytes: e.maxRequestBytes,
+      });
       return;
     }
 

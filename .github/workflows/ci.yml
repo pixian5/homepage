@@ -127,6 +127,12 @@ jobs:
           npm run test:firefox-sync-flows
           npm run test:firefox-sync-errors
 
+      - name: Run isolated cross browser sync
+        env:
+          CHROME_E2E_BINARY: ${{ steps.chrome.outputs.chrome-path }}
+          FIREFOX_E2E_BINARY: ${{ steps.firefox.outputs.firefox-path }}
+        run: npm run test:cross-browser-sync
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -136,3 +142,20 @@ jobs:
             dist/firefox.zip
             dist/safari.zip
           if-no-files-found: error
+
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci --no-audit --no-fund
+      - name: Build using Windows entry
+        shell: pwsh
+        run: |
+          $env:SKIP_BUMP = '1'
+          & .\dist\build.cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/bundle-firefox.test.js tests/bump-version.test.js tests/types-contract.test.js

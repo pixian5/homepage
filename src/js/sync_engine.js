@@ -14,6 +14,7 @@ import { mergeHomepage } from "./sync_merge.js";
 import {
   HOMEPAGE_SCHEMA_VERSION,
   normalizeSyncInterval,
+  SYNC_HTTP_MAX_BYTES,
   SYNC_OUTBOX_MAX_ATTEMPTS,
   SYNC_PUSH_DEBOUNCE_MS,
   SYNC_REVISION_RETRY,
@@ -88,6 +89,7 @@ let _status = {
   lastRemoteEtag: "",
   lastRemoteEpoch: 0,
   bytesEstimate: 0,
+  maxRequestBytes: SYNC_HTTP_MAX_BYTES,
   transport: "http",
 };
 
@@ -107,6 +109,8 @@ let _saveLocal = async () => null;
 let _createSafety = async () => {};
 /** @type {object|null} */
 let _pendingConflictRemote = null;
+let _beforeOperation = async () => {};
+let _backgroundMode = false;
 const syncDiagnostics = createRuntimeDiagnostics();
 
 /**
@@ -116,6 +120,7 @@ const syncDiagnostics = createRuntimeDiagnostics();
  *   saveLocal: (d: object, options?: {baselineSource?: object}) => Promise<string|null>,
  *   onMerged?: (d: object, stats: object) => Promise<void>|void,
  *   createSafetySnapshot?: () => Promise<void>|void,
+ *   beforeOperation?: () => Promise<void>,
  * }} hooks
  */
 export function initSyncEngine(hooks) {
@@ -125,6 +130,8 @@ export function initSyncEngine(hooks) {
   _saveLocal = hooks.saveLocal;
   _onMerged = hooks.onMerged || (async () => {});
   _createSafety = hooks.createSafetySnapshot || (async () => {});
+  _beforeOperation = hooks.beforeOperation || (async () => {});
+  _backgroundMode = hooks.backgroundMode === true;
   installVisibilitySync();
   installOutboxRetryListeners();
   void scheduleOutboxRetry().catch((error) => console.warn("[sync] 安排离线重试失败", error?.message));
@@ -190,6 +197,11 @@ export function isRemoteUpdateFromAnotherDevice({ previousRemoteRevision, remote
 export function getSyncStatus() {
   const data = _getData();
   const transport = getTransportConfig();
+  const plaintextBytes = data ? estimateSyncProjectionBytes(data, { deviceId: "x", docId: _status.docId || "y" }) : 0;
+  // Base64（编码）和加密信封头占用传输空间，界面预算按线上字节估算。
+  const bytesEstimate = data?.settings?.syncE2eeEnabled
+    ? Math.ceil((plaintextBytes + 16) / 3) * 4 + 1024
+    : plaintextBytes;
   return {
     ..._status,
     enabled: !!data?.settings?.syncEnabled,
@@ -197,10 +209,8 @@ export function getSyncStatus() {
     serverUrl: transport.baseUrl,
     // need_setup 即代表存在待处理冲突；resolveDocConflict 会按需恢复上下文。
     hasConflict: _status.status === "need_setup",
-    bytesEstimate: data ? estimateSyncProjectionBytes(data, { deviceId: "x", docId: _status.docId || "y" }) : 0,
-    budgetLevel: syncBytesBudgetLevel(
-      data ? estimateSyncProjectionBytes(data, { deviceId: "x", docId: _status.docId || "y" }) : 0,
-    ),
+    bytesEstimate,
+    budgetLevel: syncBytesBudgetLevel(bytesEstimate, _status.maxRequestBytes),
   };
 }
 
@@ -243,6 +253,7 @@ async function saveState() {
     // epoch 必须持久化：页面重建后若跳过预拉取直接推送，仍要带上正确代际
     lastRemoteEpoch: _status.lastRemoteEpoch || 0,
     bytesEstimate: _status.bytesEstimate,
+    maxRequestBytes: _status.maxRequestBytes,
     transport: getTransportConfig().mode,
     // 冲突上下文必须持久化：新标签页/刷新后内存会重建，
     // 否则 UI 显示“需要处理冲突”，但「解决冲突」找不到待处理文档而无法执行。
@@ -258,6 +269,7 @@ function enqueue(task) {
     const measuredTask = async () => {
       const startedAt = Date.now();
       try {
+        await _beforeOperation();
         const result = await task();
         syncDiagnostics.debugLog("sync_operation", {
           durationMs: Date.now() - startedAt,
@@ -384,6 +396,7 @@ export async function readRemoteSyncDocument() {
   const transport = await getTransportAuth();
   if (!transport.baseUrl) return { ok: false, reason: "no_url" };
   const res = await httpPullState(transport);
+  if (res.maxRequestBytes) _status.maxRequestBytes = res.maxRequestBytes;
   if (!res.ok) {
     if (res.reason === "no_remote") {
       // 云端无数据：旧 etag（可能来自其它服务器或重置前的库）已无意义，
@@ -429,13 +442,17 @@ async function writeRemoteSyncDocument(doc, conditions = {}) {
       return error?.code || "e2ee_encrypt_failed";
     }
   }
-  const res = await httpPushState(transport, payloadDoc, {
+  const res = await httpPushState({ ...transport, maxRequestBytes: _status.maxRequestBytes }, payloadDoc, {
     ifMatch: conditions.ifMatch ?? (_status.lastRemoteEtag || undefined),
     // 告诉服务端本机所处的压缩代际；落后时服务端会以 409 stale_epoch 拒绝
     epoch: conditions.epoch ?? (_status.lastRemoteEpoch || 0),
     // 稳定幂等键（docId:revision:deviceId）：同一逻辑写入重试时服务端才能命中缓存去重
     idempotencyKey: `${doc.docId || "doc"}:${doc.revision || 0}:${doc.deviceId || "dev"}`,
   });
+  if (res.reason === "payload_too_large") {
+    if (res.maxRequestBytes) _status.maxRequestBytes = res.maxRequestBytes;
+    return "payload_too_large";
+  }
   if (res.ok) {
     _status.lastRemoteEtag = res.etag || _status.lastRemoteEtag;
     if (Number.isSafeInteger(res.epoch)) _status.lastRemoteEpoch = res.epoch;
@@ -949,6 +966,16 @@ async function pushNowImpl(reason = "manual") {
       // 关键：不进 outbox 重试——退役设备重试永远 403，只会空转
       return { ok: false, reason: "device_retired" };
     }
+    if (lastErr === "payload_too_large") {
+      _status.status = "quota";
+      _status.lastError = lastErr;
+      // 容量错误需要用户修改数据或服务预算，失败记录保留但停止自动重试。
+      const encrypted = getE2eeConfig();
+      const payload = encrypted.enabled ? await encryptSyncDocument(doc, encrypted.passphrase) : doc;
+      await enqueueOutbox(payload, lastErr);
+      await saveState();
+      return { ok: false, reason: lastErr };
+    }
     if (lastErr === "stale_epoch") {
       // 服务端已完成墓碑回收并进入新一代：本机先拉取新基线，本轮推送作废。
       // 不进入 outbox 重试，避免把旧整包反复推给新代际。
@@ -1320,7 +1347,10 @@ export async function flushOutbox() {
   return enqueue(async () => {
     await loadState();
     if (!_getData()?.settings?.syncEnabled) return { ok: true, skipped: true };
-    if (globalThis.navigator?.onLine === false || globalThis.document?.visibilityState === "hidden") {
+    if (
+      globalThis.navigator?.onLine === false ||
+      (!_backgroundMode && globalThis.document?.visibilityState === "hidden")
+    ) {
       return { ok: true, wait: true };
     }
     // 页面共享操作锁，后取得锁的页面重新读取队列，避免重复消费。

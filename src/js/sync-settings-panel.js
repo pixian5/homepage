@@ -197,7 +197,9 @@ var HomepageSyncSettingsPanel = (() => {
                     : getData().settings.syncEnabled
                       ? "settings.sync.state.idle"
                       : "settings.sync.state.off";
-        const err = st.lastError ? ` · ${st.lastError}` : "";
+        const err = st.lastError
+          ? ` · ${st.lastError === "payload_too_large" ? t("settings.sync.tooLarge", { size: Math.round((st.maxRequestBytes || 16 * 1024 * 1024) / 1024 / 1024) }) : st.lastError}`
+          : "";
         const via = t("settings.sync.transport.http");
         const intervalKey = normalizeSyncInterval(getData().settings?.syncInterval);
         const intervalLabel = getData().settings?.syncEnabled
@@ -699,7 +701,13 @@ var HomepageSyncSettingsPanel = (() => {
             const res = await pushNow("manual");
             if (res?.reason === "doc_conflict") {
               openSyncConflictModal();
-            } else if (res?.reason === "sync_quota_total") toast(t("settings.sync.state.quota"), "warning");
+            } else if (res?.reason === "sync_quota_total" || res?.reason === "payload_too_large")
+              toast(
+                t("settings.sync.tooLarge", {
+                  size: Math.round((getSyncStatus().maxRequestBytes || 16 * 1024 * 1024) / 1024 / 1024),
+                }),
+                "warning",
+              );
             else if (res?.reason === "unauthorized") {
               toast(t("settings.sync.unauthorized"), "error");
             } else if (res?.reason === "device_retired") {

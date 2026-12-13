@@ -62,7 +62,7 @@ async function browserBinary(browser) {
   throw new Error(`${browser} 测试浏览器不存在；请指定 ${browser === "chrome" ? "CHROME" : "FIREFOX"}_E2E_BINARY`);
 }
 
-async function runBrowser(browser) {
+export async function runBrowser(browser, options = {}) {
   const binary = await browserBinary(browser);
   const { stdout } = await execFileAsync(binary, ["--version"], { timeout: 5000, maxBuffer: 16384 });
   const version = stdout.trim();
@@ -123,11 +123,11 @@ async function runBrowser(browser) {
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     await mkdir(profile, { recursive: true });
     await cp(path.join(root, "dist", browser), extension, { recursive: true });
-    const fixture = defaultData();
+    const fixture = options.fixture ? structuredClone(options.fixture) : defaultData();
     Object.assign(fixture.settings, {
       language: "zh-CN",
       backgroundType: "color",
-      syncEnabled: false,
+      syncEnabled: options.fixture?.settings?.syncEnabled || false,
       iconRetryHour: -1,
     });
     const config = {
@@ -136,8 +136,9 @@ async function runBrowser(browser) {
       fixture,
       pageUrl: `http://127.0.0.1:${server.address().port}/smoke-page.html`,
       reportUrl: `http://127.0.0.1:${server.address().port}/${nonce}`,
+      ...options.config,
     };
-    const runner = await readFile(path.join(root, "tests/browser-smoke/runner.js"), "utf8");
+    const runner = await readFile(path.join(root, options.runner || "tests/browser-smoke/runner.js"), "utf8");
     await writeFile(
       path.join(extension, "js/smoke-runner.js"),
       `globalThis.HOMEPAGE_SMOKE = ${JSON.stringify(config)};\n${runner}`,
@@ -158,6 +159,7 @@ async function runBrowser(browser) {
         'const open = () => api.tabs.create({ url: "newtab.html" });',
         "api.runtime.onInstalled.addListener(open);",
         "api.runtime.onStartup.addListener(open);",
+        'let scenarioClaimed = false; api.runtime.onMessage.addListener((message, _sender, reply) => { if (message?.type !== "homepage_test_claim") return; const claimed = !scenarioClaimed; scenarioClaimed = true; reply({ claimed }); });',
       ].join("\n") + "\n",
     );
     const manifestFile = path.join(extension, "manifest.json");
@@ -239,9 +241,10 @@ async function runBrowser(browser) {
       if (browser === "firefox" && code === 0) return;
       settle({ browser, failure: `浏览器提前退出：${code}` });
     });
-    timer = setTimeout(() => settle({ browser, failure: "浏览器冒烟测试超时" }), 45000);
+    timer = setTimeout(() => settle({ browser, failure: "浏览器冒烟测试超时" }), options.timeoutMs || 45000);
     const result = await report;
     if (result.failure) throw new Error(`${result.failure}\n${output}`);
+    if (options.afterReport) await options.afterReport(result, config);
     console.log(JSON.stringify(result));
     return result;
   } finally {
@@ -253,4 +256,6 @@ async function runBrowser(browser) {
   }
 }
 
-for (const browser of browsers) await runBrowser(browser);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  for (const browser of browsers) await runBrowser(browser);
+}

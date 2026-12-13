@@ -3,13 +3,7 @@
  */
 
 import { estimateBytes } from "./shared-utils.js";
-import {
-  SYNC_META_KEY,
-  SYNC_META_SCHEMA,
-  SYNC_SHARD_KEY_PREFIX,
-  SYNC_SHARD_MAX_BYTES,
-  SYNC_TOTAL_HARD_BYTES,
-} from "./sync_policy.js";
+import { SYNC_META_KEY, SYNC_META_SCHEMA, SYNC_SHARD_KEY_PREFIX, SYNC_SHARD_MAX_BYTES } from "./sync_policy.js";
 import { hashSyncDocument } from "./sync_projection.js";
 
 /**
@@ -19,7 +13,8 @@ import { hashSyncDocument } from "./sync_projection.js";
 export function packSyncDocument(doc) {
   const full = JSON.stringify(doc);
   const bytesTotal = estimateBytes(doc);
-  if (bytesTotal > SYNC_TOTAL_HARD_BYTES) {
+  // 旧浏览器分片格式保留原预算，HTTP（超文本传输）路径使用独立正文上限。
+  if (bytesTotal > 90_000) {
     const err = new Error("sync_quota_total");
     err.code = "sync_quota_total";
     err.bytes = bytesTotal;

@@ -343,6 +343,9 @@ body {
 }
 
 .tile {
+  /* 大库只对接近视口的卡片执行绘制，全部节点仍保留供拖拽、选择和键盘定位。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--tile-size);
   background: var(--panel);
   border: 2px solid var(--tile-border);
   border-radius: var(--radius);

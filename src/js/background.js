@@ -2,6 +2,8 @@
  * 扩展后台：记录最近访问（Safari 无 history API 时的回退数据源）
  * Chrome/Firefox 也加载，作为 history 的补充无害。
  */
+
+import { createBackgroundSync } from "./background-sync.js";
 import { createItemNode } from "./data-utils.js";
 import { writeSafariStableHomepage } from "./safari_native_storage.js";
 import { callExtensionApi, getChromeApi, isLocalTrimWarning } from "./shared-utils.js";
@@ -148,6 +150,7 @@ function serializeBookmarkWrite(task) {
 }
 
 const _bgApi = getChromeApi();
+if (_bgApi?.alarms?.onAlarm && _bgApi?.runtime?.onStartup) createBackgroundSync({ api: _bgApi }).start();
 if (_bgApi?.runtime?.onMessage) {
   _bgApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const api = getChromeApi();

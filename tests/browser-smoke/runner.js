@@ -111,6 +111,27 @@
       );
       checks.push("新增书签与安全文本渲染");
       {
+        const search = document.getElementById("topSearch");
+        search.value = "mysq";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        await waitFor(() => document.querySelectorAll("#grid > .tile").length === 1, "拼音过滤");
+        window.dispatchEvent(new Event("resize"));
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (search.value !== "mysq" || document.querySelectorAll("#grid > .tile").length !== 1)
+          throw new Error("重绘后搜索条件丢失");
+        search.value = "synthetic-no-results-271";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        await waitFor(
+          () =>
+            document.querySelectorAll("#grid > .tile").length === 0 &&
+            !document.getElementById("emptyState").classList.contains("hidden"),
+          "搜索无结果提示",
+        );
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await waitFor(() => tile(), "清空搜索恢复卡片");
+        checks.push("搜索重绘保持及无结果与清空恢复");
+      }
+      {
         const badHoverRules = [];
         for (const sheet of document.styleSheets) {
           let rules = [];
@@ -423,6 +444,17 @@
             }
           }
           checks.push("五种窗口宽度与大字号固定八列右侧完整显示");
+          if (api.tabs?.setZoom) {
+            const currentTab = await api.tabs.getCurrent();
+            for (const factor of [1.25, 1.5, 2, 1]) {
+              await api.tabs.setZoom(currentTab.id, factor);
+              await waitFor(() => {
+                const grid = document.getElementById("grid");
+                return grid.scrollWidth <= grid.clientWidth + 1;
+              }, "浏览器显示缩放 " + factor);
+            }
+            checks.push("浏览器125至200百分比显示缩放");
+          }
         } finally {
           for (const frame of frames) frame.remove();
         }

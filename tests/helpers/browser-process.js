@@ -69,7 +69,16 @@ function pidsInGroup(pgid) {
 /** 配合独立进程组启动浏览器，父进程重启退出后仍要清理整组，再删除临时配置。 */
 export async function stopBrowser(child) {
   if (!child?.pid) return;
-  if (process.platform === "win32") return stopSyncServer(child);
+  if (process.platform === "win32") {
+    if (child.exitCode !== null || child.signalCode) return;
+    // Windows（视窗系统）按本次启动的根 PID（进程编号）结束进程树，保留其它用户浏览器。
+    try {
+      execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    } catch {
+      await stopSyncServer(child);
+    }
+    return;
+  }
 
   const signalGroup = (signal) => {
     try {

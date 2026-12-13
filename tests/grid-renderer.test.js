@@ -89,6 +89,7 @@ function setup({
   emptyHintDisabled = false,
   historyStatus = "ok",
   loadIconCache = async () => ({ cached: true }),
+  getSearchQuery = () => "",
 } = {}) {
   const state = { activeGroupId, openFolderId };
   const data = {
@@ -155,6 +156,7 @@ function setup({
     getData: () => data,
     getState: () => state,
     getCurrentNodes: () => groupNodes.map((id) => nodes[id]).filter(Boolean),
+    getSearchQuery,
     getRecentItems: () => recentItems,
     loadIconCache,
     ...managers,
@@ -277,6 +279,18 @@ describe("grid-renderer createTileElement", () => {
 });
 
 describe("grid-renderer renderGrid", () => {
+  it("查询条件在重新渲染后保持且拖拽索引沿用原始顺序", async () => {
+    const { renderer, elements } = setup({
+      nodes: NODES,
+      groupNodes: ["itm_a", "fld_x", "itm_sel"],
+      getSearchQuery: () => "站点A",
+    });
+    await renderer.renderGrid();
+    await renderer.renderGrid();
+    assert.equal(elements.grid.children.length, 1);
+    assert.equal(elements.grid.children[0].dataset.id, "itm_a");
+    assert.equal(elements.grid.children[0].dataset.index, 0);
+  });
   it("宽敞密度按真实间距和滚动条占位选列，最右卡片不越界", async () => {
     const { renderer, elements, data } = setup({ nodes: NODES, groupNodes: ["itm_a"] });
     data.settings.gridDensity = "spacious";

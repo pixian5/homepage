@@ -9,9 +9,10 @@ export const HOMEPAGE_SCHEMA_VERSION = 2;
 /** 保留旧分片编解码的单片上限；服务器同步运行路径不使用分片。 */
 export const SYNC_SHARD_MAX_BYTES = 7000;
 
-/** 投影总体积软/硬预算 */
-export const SYNC_TOTAL_SOFT_BYTES = 60_000;
-export const SYNC_TOTAL_HARD_BYTES = 90_000;
+/** HTTP（超文本传输）正文预算，包含加密信封，足以容纳万条书签与删除记录。 */
+export const SYNC_HTTP_MAX_BYTES = 16 * 1024 * 1024;
+export const SYNC_TOTAL_SOFT_BYTES = 12 * 1024 * 1024;
+export const SYNC_TOTAL_HARD_BYTES = SYNC_HTTP_MAX_BYTES;
 
 /**
  * 墓碑保留时间。
@@ -162,9 +163,10 @@ export function syncOutboxRetryDelayMs(attempts) {
  * @param {number} bytes
  * @returns {"green"|"yellow"|"red"}
  */
-export function syncBytesBudgetLevel(bytes) {
+export function syncBytesBudgetLevel(bytes, maxBytes = SYNC_HTTP_MAX_BYTES) {
   const n = Number(bytes) || 0;
-  if (n >= SYNC_TOTAL_HARD_BYTES) return "red";
-  if (n >= SYNC_TOTAL_SOFT_BYTES) return "yellow";
+  const limit = Number(maxBytes) > 0 ? Number(maxBytes) : SYNC_HTTP_MAX_BYTES;
+  if (n >= limit) return "red";
+  if (n >= Math.floor(limit * 0.75)) return "yellow";
   return "green";
 }

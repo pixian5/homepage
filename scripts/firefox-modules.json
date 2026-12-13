@@ -2,7 +2,6 @@
   "app": [
     "shared-utils.js",
     "storage-listener.js",
-    "grid-renderer.js",
     "tooltip-manager.js",
     "folder-manager.js",
     "sidebar-manager.js",
@@ -14,6 +13,7 @@
     "data-utils.js",
     "dedupe-bookmarks.js",
     "pinyin-match.js",
+    "grid-renderer.js",
     "search-manager.js",
     "command-palette.js",
     "bookmark-html.js",
@@ -75,6 +75,17 @@
     "runtime-diagnostics.js",
     "local-data-merge.js",
     "storage.js",
+    "sync_settings.js",
+    "sync_projection.js",
+    "sync_crypto.js",
+    "sync_merge.js",
+    "sync_outbox.js",
+    "sync_http_transport.js",
+    "sync_device_auth.js",
+    "sync_state_store.js",
+    "sync_conflict_resolver.js",
+    "sync_engine.js",
+    "background-sync.js",
     "visit-history.js",
     "background.js"
   ]

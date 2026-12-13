@@ -94,7 +94,7 @@ var HomepagePersistenceCoordinator = (() => {
     /** 更新备份指纹与基线快照（保存成功 / 外部重载后调用） */
     function syncBackupBaseline(source = getData()) {
       backupFingerprint = buildBackupFingerprint(source, backupIgnoredKeys);
-      backupBaselineSnapshot = cloneDataSnapshot(source);
+      backupBaselineSnapshot = cloneDataSnapshot({ ...source, backups: [] });
     }
 
     /**
@@ -107,7 +107,7 @@ var HomepagePersistenceCoordinator = (() => {
       const currentFingerprint = buildBackupFingerprint(data, backupIgnoredKeys);
       if (!backupFingerprint) {
         backupFingerprint = currentFingerprint;
-        backupBaselineSnapshot = cloneDataSnapshot(data);
+        backupBaselineSnapshot = cloneDataSnapshot({ ...data, backups: [] });
         skipAutoBackupOnce = false;
         return false;
       }

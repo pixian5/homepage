@@ -62,7 +62,8 @@ describe("sync_policy", () => {
   it("budget levels", () => {
     assert.equal(syncBytesBudgetLevel(0), "green");
     assert.equal(syncBytesBudgetLevel(SYNC_TOTAL_SOFT_BYTES), "yellow");
-    assert.equal(syncBytesBudgetLevel(999999), "red");
+    assert.equal(syncBytesBudgetLevel(999999), "green");
+    assert.equal(syncBytesBudgetLevel(17 * 1024 * 1024), "red");
   });
 
   it("advances past an observed future clock", () => {

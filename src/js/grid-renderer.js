@@ -9,6 +9,7 @@
  * 顶层 const/let 会和其它模块重名。IIFE 保证只暴露一个全局名。
  */
 
+import { matchesSearchQuery } from "./pinyin-match.js";
 import { normalizeUrl } from "./shared-utils.js";
 
 var HomepageGridRenderer = (() => {
@@ -54,6 +55,23 @@ var HomepageGridRenderer = (() => {
     const createDiv = deps.createDiv || (() => document.createElement("div"));
     /** 渲染批次序号：新一轮渲染开始后，旧批次的异步图标更新作废 */
     let renderSeq = 0;
+    let deferredIcons = new WeakMap();
+    let lazyIcons = false;
+    const iconObserver =
+      typeof globalThis.IntersectionObserver === "function"
+        ? new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                const bind = deferredIcons.get(entry.target);
+                if (bind) bind();
+                iconObserver.unobserve(entry.target);
+                deferredIcons.delete(entry.target);
+              }
+            },
+            { rootMargin: "300px" },
+          )
+        : null;
     // 容器宽度变化也触发布局，后台页面的动画帧节流不能留下旧列宽。
     const observedWidths = new WeakMap();
     let resizeTimer = null;
@@ -101,11 +119,16 @@ var HomepageGridRenderer = (() => {
       const img = document.createElement("img");
       img.alt = node.title || node.url || "";
       // 字母头像占位 → 缓存解析异步替换 → 远程失败按候选回退（完整链路见 icon-manager.js）
-      deps.iconManager.bindTileIcon(img, node, {
-        cache: iconCache,
-        // 渲染批次已过期（seq 变化）则放弃更新 DOM
-        isStale: () => seq !== renderSeq,
-      });
+      const bindIcon = () =>
+        deps.iconManager.bindTileIcon(img, node, {
+          cache: iconCache,
+          // 渲染批次已过期（seq 变化）则放弃更新 DOM
+          isStale: () => seq !== renderSeq,
+        });
+      if (lazyIcons && iconObserver) {
+        deferredIcons.set(tile, bindIcon);
+        iconObserver.observe(tile);
+      } else bindIcon();
       icon.appendChild(img);
 
       const title = createDiv();
@@ -219,8 +242,19 @@ var HomepageGridRenderer = (() => {
           resizeObserver.observe(elements.folderGrid);
         }
       }
-      const nodes = uniqueNodes(deps.getCurrentNodes());
+      const query = String(deps.getSearchQuery?.() || "")
+        .trim()
+        .toLowerCase();
+      const nodes = uniqueNodes(deps.getCurrentNodes())
+        .map((node, index) => ({ node, index }))
+        .filter(({ node }) => !query || matchesSearchQuery(node.title, node.url, query));
+      const focusedTile = typeof document !== "undefined" ? document.activeElement?.closest?.(".tile") : null;
+      const focusedId = focusedTile?.dataset?.id;
+      iconObserver?.disconnect();
+      deferredIcons = new WeakMap();
+      lazyIcons = nodes.length > 200;
       grid.replaceChildren();
+      if (grid.dataset) grid.dataset.renderedCount = "0";
 
       // 布局基准：覆盖层用主网格宽度计算，保证与背后的主网格一致
       const referenceGrid = openFolderId ? elements.grid : grid;
@@ -271,10 +305,29 @@ var HomepageGridRenderer = (() => {
       // 轨道允许即时收缩，窗口变化到异步重绘之间也不会把最右列推出边界。
       grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
 
-      for (const [idx, node] of nodes.entries()) {
+      // 分批提交 DOM（文档对象模型），每批让出主线程，搜索和滚动可中断旧渲染。
+      const fragment =
+        typeof document?.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+      for (const [position, { node, index }] of nodes.entries()) {
         if (seq !== renderSeq) return;
-        grid.appendChild(createTileElement(node, idx, seq, iconCache));
+        (fragment || grid).appendChild(createTileElement(node, index, seq, iconCache));
+        if (nodes.length > 200 && position % 192 === 191) {
+          if (fragment) grid.appendChild(fragment);
+          if (grid.dataset) grid.dataset.renderedCount = String(position + 1);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
       }
+      if (fragment) grid.appendChild(fragment);
+      if (
+        focusedId &&
+        typeof grid.querySelector === "function" &&
+        (document.activeElement === document.body ||
+          document.activeElement === focusedTile ||
+          !document.activeElement?.isConnected)
+      ) {
+        [...grid.children].find((tile) => tile.dataset?.id === focusedId)?.focus?.();
+      }
+      if (grid.dataset) grid.dataset.renderedCount = String(nodes.length);
 
       updateEmptyState();
     }
@@ -289,6 +342,17 @@ var HomepageGridRenderer = (() => {
       const emptyTitle = deps.qs(".empty-title", elements.emptyState);
       const emptyDesc = deps.qs(".empty-desc", elements.emptyState);
       const emptyCheck = deps.qs(".empty-check", elements.emptyState);
+      const query = String(deps.getSearchQuery?.() || "").trim();
+      if (query) {
+        const matches = deps
+          .getCurrentNodes()
+          .some((node) => matchesSearchQuery(node.title, node.url, query.toLowerCase()));
+        if (emptyTitle) emptyTitle.textContent = deps.t("search.noResults");
+        if (emptyDesc) emptyDesc.textContent = query;
+        if (emptyCheck) emptyCheck.classList.add("hidden");
+        elements.emptyState.classList.toggle("hidden", matches);
+        return;
+      }
 
       if (deps.isRecentGroup(activeGroupId)) {
         // 历史分组：API 不可用或暂无数据时给出明确说明（不再整块隐藏）

@@ -657,6 +657,7 @@ function createSearchManagerInstance() {
     getNodes: () => data.nodes,
     openUrl,
     render,
+    onQueryChanged: () => gridRenderer?.renderGrid(),
     onFocus: async () => {
       // 历史分组下聚焦搜索框：顺手刷新一次最近访问
       if (activeGroupId === RECENT_GROUP_ID && historyManager) {
@@ -760,6 +761,7 @@ function createGridRendererInstance() {
     getData: () => data,
     getState: () => ({ activeGroupId, openFolderId }),
     getCurrentNodes,
+    getSearchQuery: () => elements.topSearch?.value || "",
     getRecentItems: () => recentItems,
     loadIconCache,
     iconManager,

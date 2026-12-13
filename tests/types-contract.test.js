@@ -20,6 +20,9 @@ describe("types.js contract alignment", () => {
 
     const defaults = defaultSettings();
     const missing = Object.keys(defaults).filter((key) => !documentedKeys.has(key));
+    for (const key of ["syncDeviceSecret", "syncDeviceSecretUrl", "syncDeviceId"]) assert.ok(documentedKeys.has(key));
+    assert.equal(documentedKeys.has("syncDeviceServerUrl"), false);
+    assert.match(source, /nodeTombstones\?: Record<string, Node>/);
     assert.deepEqual(missing, [], `src/js/types.js Settings 缺少 DEFAULT_SETTINGS 字段：${missing.join(", ")}`);
 
     for (const staleKey of ["density", "showSearchBox", "customSearchUrl", "backgroundBing"]) {

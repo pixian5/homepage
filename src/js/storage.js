@@ -737,7 +737,7 @@ export async function pruneUnusedCaches(deps) {
  * @returns {object} - 备份快照对象
  */
 export function createBackupSnapshot(data) {
-  const snapshotData = deepClone(data || {});
+  const snapshotData = deepClone({ ...(data || {}), backups: [] });
   // 备份快照不携带历史备份，避免递归膨胀导致存储清空
   snapshotData.backups = [];
   // 备份快照不留存明文同步凭据与设备私钥，防止通过快照/导出泄漏

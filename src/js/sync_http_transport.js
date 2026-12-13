@@ -3,8 +3,10 @@
  * 协议见 scripts/sync-server.mjs
  */
 
+import { SYNC_HTTP_MAX_BYTES } from "./sync_policy.js";
+
 /**
- * @typedef {{ baseUrl: string, token?: string, deviceId?: string, deviceSecret?: string }} HttpSyncConfig
+ * @typedef {{ baseUrl: string, token?: string, deviceId?: string, deviceSecret?: string, timeoutMs?: number, maxRequestBytes?: number }} HttpSyncConfig
  */
 
 function joinUrl(base, path) {
@@ -53,9 +55,18 @@ async function isDeviceRetiredResponse(res) {
 
 async function syncHttpFetchWithTimeout(url, options = {}, timeoutMs = 10000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { timeoutMs: requestedTimeout = timeoutMs, ...fetchOptions } = options;
+  const duration = Number(requestedTimeout) > 0 ? Number(requestedTimeout) : 10000;
+  const timer = setTimeout(() => controller.abort(), duration);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
+    // 响应头到达后仍可能持续等待正文，完整读取后才能取消超时。
+    const body = await response.arrayBuffer();
+    return new Response([204, 205, 304].includes(response.status) ? null : body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
   } finally {
     clearTimeout(timer);
   }
@@ -71,13 +82,20 @@ export async function httpPullState(cfg) {
   const url = joinUrl(baseUrl, "/v1/sync/state");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "GET",
       headers: {
         Accept: "application/json",
         ...authHeaders(cfg.token, cfg),
       },
     });
-    if (res.status === 404) return { ok: false, reason: "no_remote", status: 404 };
+    if (res.status === 404)
+      return {
+        ok: false,
+        reason: "no_remote",
+        status: 404,
+        maxRequestBytes: Number(res.headers.get("X-Sync-Max-Bytes")) || undefined,
+      };
     if (res.status === 401) return { ok: false, reason: "unauthorized", status: 401 };
     if (res.status === 403 && (await isDeviceRetiredResponse(res))) {
       // 本设备已被注销：提示用户重新配对，而不是笼统的「鉴权失败」
@@ -95,7 +113,14 @@ export async function httpPullState(cfg) {
     const etag = res.headers.get("ETag") || body.etag || "";
     const revision = Number(body.revision || doc.revision) || 0;
     const epoch = Number(res.headers.get("X-Sync-Epoch") || body.epoch);
-    return { ok: true, doc, revision, etag, epoch: Number.isSafeInteger(epoch) ? epoch : undefined };
+    return {
+      ok: true,
+      doc,
+      revision,
+      etag,
+      epoch: Number.isSafeInteger(epoch) ? epoch : undefined,
+      maxRequestBytes: Number(res.headers.get("X-Sync-Max-Bytes")) || undefined,
+    };
   } catch (e) {
     const detail = e?.name === "AbortError" ? "请求超时（10 秒）" : e?.message || String(e);
     return { ok: false, reason: "network_error", error: `${detail} · ${url}` };
@@ -112,6 +137,10 @@ export async function httpPushState(cfg, doc, opts = {}) {
   if (!baseUrl) return { ok: false, reason: "no_url" };
   const url = joinUrl(baseUrl, "/v1/sync/state");
   try {
+    const bodyText = JSON.stringify(doc);
+    const bytes = new TextEncoder().encode(bodyText).byteLength;
+    const limit = Number(cfg.maxRequestBytes) > 0 ? Number(cfg.maxRequestBytes) : SYNC_HTTP_MAX_BYTES;
+    if (bytes > limit) return { ok: false, reason: "payload_too_large", status: 413, bytes, maxRequestBytes: limit };
     const headers = {
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -124,11 +153,22 @@ export async function httpPushState(cfg, doc, opts = {}) {
     if (Number.isSafeInteger(opts.epoch)) headers["X-Sync-Epoch"] = String(opts.epoch);
 
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "PUT",
       headers,
-      body: JSON.stringify(doc),
+      body: bodyText,
     });
 
+    if (res.status === 413) {
+      const body = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        reason: "payload_too_large",
+        status: 413,
+        bytes,
+        maxRequestBytes: Number(body.maxRequestBytes) || limit,
+      };
+    }
     if (res.status === 412) {
       let remote = null;
       try {
@@ -188,6 +228,7 @@ export async function httpHealth(cfg) {
   if (!baseUrl) return { ok: false, reason: "no_url" };
   try {
     const res = await syncHttpFetchWithTimeout(joinUrl(baseUrl, "/health"), {
+      timeoutMs: cfg.timeoutMs,
       headers: { Accept: "application/json", ...authHeaders(cfg.token) },
     });
     if (!res.ok) return { ok: false, reason: "http_error", status: res.status };
@@ -214,6 +255,7 @@ export async function httpConfirmSyncState(cfg, payload) {
   const url = joinUrl(baseUrl, "/v1/sync/confirm");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -254,6 +296,7 @@ export async function httpPairDevice(cfg, payload) {
   const url = joinUrl(baseUrl, "/v1/sync/pair");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -290,6 +333,7 @@ export async function httpGetDevices(cfg) {
   const url = joinUrl(baseUrl, "/v1/sync/devices");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "GET",
       headers: { Accept: "application/json", ...authHeaders(cfg.token) },
     });
@@ -327,6 +371,7 @@ export async function httpRetireDevice(cfg, payload) {
   const url = joinUrl(baseUrl, "/v1/sync/devices/retire");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -364,6 +409,7 @@ export async function httpGetSnapshots(cfg) {
   const url = joinUrl(baseUrl, "/v1/sync/snapshots");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "GET",
       headers: { Accept: "application/json", ...authHeaders(cfg.token) },
     });
@@ -397,6 +443,7 @@ export async function httpRestoreSnapshot(cfg, snapshotId) {
   const url = joinUrl(baseUrl, "/v1/sync/snapshots/restore");
   try {
     const res = await syncHttpFetchWithTimeout(url, {
+      timeoutMs: cfg.timeoutMs,
       method: "POST",
       headers: {
         "Content-Type": "application/json",

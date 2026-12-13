@@ -54,6 +54,7 @@ var HomepageSearchManager = (() => {
    */
   function createSearchManager(deps) {
     const input = deps.searchInput;
+    let composing = false;
     const qsa =
       deps.qsa || ((selector, root) => Array.prototype.slice.call((root || document).querySelectorAll(selector)));
 
@@ -64,6 +65,11 @@ var HomepageSearchManager = (() => {
 
     /** 实时过滤当前网格卡片：拼音/标题/网址命中保留，其余隐藏 */
     function handleInput() {
+      if (composing) return;
+      if (deps.onQueryChanged) {
+        deps.onQueryChanged(getQuery());
+        return;
+      }
       const query = String(input?.value || "")
         .trim()
         .toLowerCase();
@@ -96,7 +102,8 @@ var HomepageSearchManager = (() => {
       if (!input) return;
       if (!input.value) return;
       input.value = "";
-      deps.render();
+      if (deps.onQueryChanged) deps.onQueryChanged("");
+      else deps.render();
     }
 
     /** 绑定 DOM 事件（幂等：重复调用先解绑旧监听） */
@@ -106,6 +113,7 @@ var HomepageSearchManager = (() => {
       if (!input) return () => {};
       const onInput = () => handleInput();
       const onKeydown = (e) => {
+        if (composing || e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") {
           e.preventDefault();
           submitSearch();
@@ -117,9 +125,18 @@ var HomepageSearchManager = (() => {
         }
       };
       const onFocus = () => void deps.onFocus?.();
+      const onCompositionStart = () => {
+        composing = true;
+      };
+      const onCompositionEnd = () => {
+        composing = false;
+        handleInput();
+      };
       input.addEventListener("input", onInput);
       input.addEventListener("keydown", onKeydown);
       input.addEventListener("focus", onFocus);
+      input.addEventListener("compositionstart", onCompositionStart);
+      input.addEventListener("compositionend", onCompositionEnd);
       const btn = deps.searchBtn;
       const onClick = () => submitSearch();
       btn?.addEventListener?.("click", onClick);
@@ -127,6 +144,8 @@ var HomepageSearchManager = (() => {
         input.removeEventListener("input", onInput);
         input.removeEventListener("keydown", onKeydown);
         input.removeEventListener("focus", onFocus);
+        input.removeEventListener("compositionstart", onCompositionStart);
+        input.removeEventListener("compositionend", onCompositionEnd);
         btn?.removeEventListener?.("click", onClick);
       };
       return unbind;

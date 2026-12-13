@@ -433,8 +433,36 @@ if (role) {
       }
     }
     layoutProbe.remove();
+    const appMeasurements = [];
+    for (const count of [1000, 10000]) {
+      const probe = document.createElement("iframe");
+      probe.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:800px;z-index:9999";
+      await new Promise((resolve, reject) => {
+        const received = (event) => {
+          if (
+            event.source !== probe.contentWindow ||
+            event.origin !== location.origin ||
+            event.data?.kind !== "app-probe"
+          )
+            return;
+          window.removeEventListener("message", received);
+          if (event.data.error) reject(new Error(event.data.error));
+          else {
+            appMeasurements.push(event.data.report);
+            resolve();
+          }
+        };
+        window.addEventListener("message", received);
+        probe.src = location.pathname.replace(/test$/, "app") + "?count=" + count;
+        document.body.append(probe);
+      });
+      probe.remove();
+    }
     // 实际浏览器执行产品服务工作线程，检查资源缺失、升级等待和离线重开。
     const pwaRoot = location.pathname.replace(/test$/, "pwa/");
+    const pwaFixture = defaultData();
+    Object.assign(pwaFixture.settings, { syncEnabled: false, iconFetch: false, backgroundType: "color" });
+    localStorage.setItem("homepage_data", JSON.stringify(pwaFixture));
     const configurePwa = (options) =>
       fetch(location.pathname.replace(/test$/, "pwa-config"), { method: "POST", body: JSON.stringify(options) });
     const registration = await navigator.serviceWorker.register(pwaRoot + "sw.js", {
@@ -465,7 +493,7 @@ if (role) {
       await registration.update();
       await waitFor(() => failedWorker?.state === "redundant", "资源缺失时安装中止");
       await openPwa(1);
-      check((await caches.keys()).includes("homepage-pwa-99.0.1"), "失败升级删除了旧缓存");
+      check((await caches.keys()).includes("homepage-pwa-27.6.6"), "失败升级删除了旧缓存");
       await configurePwa({ missing: false });
       await registration.update();
       await waitFor(() => registration.waiting?.state === "installed", "完整新版等待旧页面退出");
@@ -481,7 +509,7 @@ if (role) {
       await openPwa(2);
       await configurePwa({ offline: true });
       await openPwa(2);
-      check((await caches.keys()).includes("homepage-pwa-99.0.1"), "新版本未保留前版缓存");
+      check((await caches.keys()).includes("homepage-pwa-27.6.6"), "新版本未保留前版缓存");
     } finally {
       pwaFrame.remove();
       await registration.unregister();
@@ -515,6 +543,7 @@ if (role) {
       body: JSON.stringify({
         ok: true,
         measurements,
+        appMeasurements,
         checks: [
           "真实跨页面写锁",
           "交替及同时保存保全书签",
@@ -527,6 +556,7 @@ if (role) {
           "一千及一万书签实际保存耗时与内存测量",
           "真实离线缓存升级中断与安全切换及离线重开",
           "五种容器宽度三种密度三种列数右侧边界验收",
+          "完整大库首屏搜索滚动批量删除撤销与三十份备份",
           "配额失败回滚",
           "损坏数据不覆盖",
         ],

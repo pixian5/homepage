@@ -41,7 +41,9 @@ export function upsertSyncOutbox(value, { targetKey, payload, error, nowMs = Dat
   const previous = current.find((item) => item.targetKey === targetKey);
   const attempts = resetAttempts
     ? 0
-    : Math.min(SYNC_OUTBOX_MAX_ATTEMPTS, Number(previous?.attempts || 0) + (error ? 1 : 0));
+    : error === "payload_too_large"
+      ? SYNC_OUTBOX_MAX_ATTEMPTS
+      : Math.min(SYNC_OUTBOX_MAX_ATTEMPTS, Number(previous?.attempts || 0) + (error ? 1 : 0));
   const next = {
     targetKey,
     payload,

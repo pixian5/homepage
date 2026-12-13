@@ -11,7 +11,7 @@
  * 扩展环境自带打包资源，Service Worker 无意义且会干扰调试。
  */
 
-const RELEASE_VERSION = "27.6.6";
+const RELEASE_VERSION = "27.6.7";
 const CACHE_VERSION = "homepage-pwa-" + RELEASE_VERSION;
 
 /** 预缓存清单：页面外壳 + 样式 + 前端模块（与 scripts/firefox-modules.json 的 app 链路对应） */
@@ -62,6 +62,7 @@ const PRECACHE_URLS = [
   "js/sync_state_store.js",
   "js/sync_conflict_resolver.js",
   "js/sync_engine.js",
+  "js/background-sync.js",
   "js/sync-banner.js",
   "js/sync-startup-coordinator.js",
   "js/ui-utils.js",

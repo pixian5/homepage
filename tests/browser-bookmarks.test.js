@@ -154,26 +154,28 @@ function setup({ granted = true, supported = true } = {}) {
   return { controller, api, doc, elements, state, find, controls };
 }
 
-test("授权后读取根目录，按需展开嵌套文件夹并遵循打开方式", async () => {
+test("书签栏内容直接显示为同级条目，目录由独立视图打开，网址遵循打开方式", async () => {
   const context = setup();
   const { controller, elements, state, find, controls } = context;
   await controller.start();
   assert.equal(elements.section.classList.contains("hidden"), false);
   assert.deepEqual(
     controls().map((control) => control.dataset.bookmarkId),
-    ["bar"],
+    ["first", "nested"],
   );
-  await find("bar").dispatch("click");
+  assert.equal(find("bar"), undefined);
   assert.ok(find("first"));
   assert.equal(find("second"), undefined);
   await find("nested").dispatch("click");
+  assert.equal(controller.isActive(), true);
+  assert.equal(find("second"), undefined, "嵌套内容显示在右侧，左侧保持同级目录");
   const event = { ctrlKey: true };
-  await find("second").dispatch("click", event);
-  assert.equal(state.opens[0].url, "https://example.invalid/second");
+  await find("first").dispatch("click", event);
+  assert.equal(state.opens[0].url, "https://example.invalid/first");
   assert.equal(state.opens[0].event.ctrlKey, true);
-  await find("second").dispatch("auxclick", { button: 2 });
+  await find("first").dispatch("auxclick", { button: 2 });
   assert.equal(state.opens.length, 1);
-  await find("second").dispatch("auxclick", { button: 1 });
+  await find("first").dispatch("auxclick", { button: 1 });
   assert.equal(state.opens.length, 2);
   let stopped = false;
   await elements.tree.dispatch("keydown", {
@@ -204,14 +206,13 @@ test("首次拒绝后可再次授权，请求在点击处理期间立即发出�
   assert.equal(state.requests, 2);
   finish(true);
   await pending;
-  assert.ok(find("bar"));
+  assert.ok(find("first"));
   assert.equal(elements.toggle.disabled, false);
 });
 
 test("连续改名、移动和排序合并读取，保留展开状态与焦点", async () => {
   const { controller, api, state, find, doc } = setup();
   await controller.start();
-  await find("bar").dispatch("click");
   find("first").focus();
   state.tree[0].children[0].children[0].title = "已改名 <安全文本>";
   for (const name of ["onChanged", "onMoved", "onChildrenReordered"]) api.bookmarks[name].emit("first", {});
@@ -237,11 +238,11 @@ test("读取中发生新事件时丢弃旧结果，批量导入结束统一读�
   const initial = controller.start();
   await delay(0);
   api.bookmarks.onChanged.emit("bar", {});
-  state.tree[0].children[0].title = "最新书签栏";
+  state.tree[0].children[0].children[0].title = "最新书签";
   finish([{ id: "0", children: [{ id: "old", title: "过期" }] }]);
   await initial;
   assert.equal(find("old"), undefined);
-  assert.equal(find("bar").textContent, "最新书签栏");
+  assert.equal(find("first").textContent, "最新书签");
   api.bookmarks.onImportBegan.emit();
   for (let index = 0; index < 30; index++) api.bookmarks.onCreated.emit(String(index), {});
   await delay(160);
@@ -265,13 +266,13 @@ test("撤销权限立即清空侧栏，拒绝在途响应，重新授权可恢�
   assert.equal(elements.tree.children.length, 0);
   finish(state.tree);
   await reading;
-  assert.equal(find("bar"), undefined);
+  assert.equal(find("first"), undefined);
   assert.equal(api.bookmarks.onChanged.listeners.size, 0);
   api.bookmarks.getTree = (callback) => callback(state.tree);
   state.granted = true;
   api.permissions.onAdded.emit({ permissions: ["bookmarks"] });
   await delay(0);
-  assert.ok(find("bar"));
+  assert.ok(find("first"));
   controller.stop();
   assert.equal(api.permissions.onAdded.listeners.size, 0);
   assert.equal(api.bookmarks.onCreated.listeners.size, 0);

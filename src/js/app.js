@@ -3,6 +3,7 @@ import { bindAppDomEvents } from "./app-events-binder.js";
 import { createAppReloadCoordinator, resolveActiveGroupId } from "./app-reload-coordinator.js";
 import { getBingWallpaper } from "./bing-wallpaper.js";
 import { bookmarksToHomepageData, exportNetscapeBookmarksHtml, parseNetscapeBookmarksHtml } from "./bookmark-html.js";
+import { createBookmarkTransfer } from "./bookmark-transfer.js";
 import { createBrowserBookmarks } from "./browser-bookmarks.js";
 import { pruneUnusedCachesQuietly } from "./cache-cleaner.js";
 import { createCommandPalette } from "./command-palette.js";
@@ -194,6 +195,7 @@ let toastMgr = null;
 let sidebarMgr = null;
 /** 浏览器原生书签仅作为实时侧栏视图，独立于主页同步数据。 */
 let browserBookmarks = null;
+let bookmarkTransfer = null;
 /** 文件夹覆盖层管理器（folder-manager.js），init 时创建 */
 let folderMgr = null;
 /** Tooltip 提示管理器（tooltip-manager.js），模块加载即建 */
@@ -661,7 +663,10 @@ function createSearchManagerInstance() {
     getNodes: () => data.nodes,
     openUrl,
     render,
-    onQueryChanged: () => gridRenderer?.renderGrid(),
+    onQueryChanged: () => {
+      if (browserBookmarks?.isActive()) browserBookmarks.renderActive();
+      else gridRenderer?.renderGrid();
+    },
     onFocus: async () => {
       // 历史分组下聚焦搜索框：顺手刷新一次最近访问
       if (activeGroupId === RECENT_GROUP_ID && historyManager) {
@@ -1235,9 +1240,26 @@ async function init() {
       tree: $("browserBookmarksTree"),
       status: $("browserBookmarksStatus"),
       retry: $("btnRetryBrowserBookmarks"),
+      view: $("browserBookmarksView"),
+      grid: $("browserBookmarksGrid"),
+      back: $("btnBrowserBookmarksBack"),
+      title: $("browserBookmarksTitle"),
+      homepageGrid: elements.grid,
+      emptyState: elements.emptyState,
     },
     t,
     openBookmark: (url, event) => openModeMgr.openCard(url, event),
+    iconManager,
+    getSettings: () => data.settings,
+    getSearchQuery: () => elements.topSearch?.value || "",
+    getHomepageDrag: () => dragManager.getDragState()?.id || dragManager.getDraggingGroupId(),
+    moveAcross: (request) => moveBookmarkAcross(request),
+    onMoveError: () => toast(t("browserBookmarks.moveFailed"), "error"),
+    selectNative: () => {
+      closeFolder();
+      selectionMgr.clearSelection();
+      for (const button of qsa("#groupTabs .active, #recentTab.active")) button.classList.remove("active");
+    },
     expandSidebar: () => {
       if (data.settings.sidebarCollapsed) {
         data.settings.sidebarCollapsed = false;
@@ -1247,7 +1269,76 @@ async function init() {
       }
     },
   });
+  if (getChromeApi()?.storage?.local)
+    bookmarkTransfer = createBookmarkTransfer({
+      api: getChromeApi(),
+      beforeMove: async () => {
+        const result = await persistData();
+        if (!result?.ok) throw new Error("save_failed");
+      },
+      onChanged: async () => {
+        await reloadFromStorage();
+        await browserBookmarks.refresh();
+        $("bookmarkTransferStatus").classList.add("hidden");
+        render();
+      },
+    });
   void browserBookmarks.start();
+  if (bookmarkTransfer)
+    void bookmarkTransfer.recover().catch((error) => {
+      console.warn("[bookmarks] 待完成移动需要重试", error?.message);
+      toast(t("browserBookmarks.moveFailed"), "error");
+      $("bookmarkTransferStatus").classList.remove("hidden");
+    });
+  $("btnRetryBookmarkTransfer").addEventListener("click", () => {
+    void bookmarkTransfer?.recover().catch((error) => {
+      console.warn("[bookmarks] 重试移动失败", error?.message);
+      toast(t("browserBookmarks.moveFailed"), "error");
+    });
+  });
+  $("btnCancelBookmarkTransfer").addEventListener("click", () => {
+    void bookmarkTransfer?.cancel().then(() => $("bookmarkTransferStatus").classList.add("hidden"));
+  });
+  document.addEventListener(
+    "click",
+    (event) => {
+      if (event.target.closest?.("#groupTabs, #recentTab, #btnAddGroup")) browserBookmarks.deactivate();
+    },
+    true,
+  );
+  const nativeDropTarget = (event) => {
+    const target = event.target.closest?.(
+      "[data-group-id], #grid .tile, #folderGrid .tile, #grid, #folderGrid, .homepage-bookmarks",
+    );
+    if (!target) return null;
+    const id = target.dataset?.groupId || target.dataset?.id;
+    if (id && data.groups.some((group) => group.id === id)) return id;
+    if (id && data.nodes[id]?.type === "folder") return id;
+    if (target.id === "folderGrid") return openFolderId;
+    return target.closest(".homepage-bookmarks") ? getRootGroup()?.id : openFolderId || getActiveGroup()?.id;
+  };
+  document.addEventListener(
+    "dragover",
+    (event) => {
+      if (!browserBookmarks.nativeSource(event) || !nativeDropTarget(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    },
+    true,
+  );
+  document.addEventListener(
+    "drop",
+    (event) => {
+      const id = browserBookmarks.nativeSource(event);
+      const targetId = nativeDropTarget(event);
+      if (!id || !targetId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void moveBookmarkAcross({ direction: "to_homepage", id, targetId });
+    },
+    true,
+  );
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) browserBookmarks.stop();
   });
@@ -1296,6 +1387,29 @@ function getViewRenderer() {
 
 function render() {
   getViewRenderer().render();
+  browserBookmarks?.renderActive();
+}
+
+async function moveBookmarkAcross(request) {
+  try {
+    if (!bookmarkTransfer) throw new Error("unavailable");
+    const result = await bookmarkTransfer.move(request);
+    dragManager.cleanupDragState();
+    toast(t("browserBookmarks.moved"));
+    return result;
+  } catch (error) {
+    console.warn("[bookmarks] 跨分组移动未完成", error?.message);
+    $("bookmarkTransferStatus").classList.remove("hidden");
+    toast(t("browserBookmarks.moveFailed"), t("browserBookmarks.retryMove"), () => {
+      void bookmarkTransfer
+        ?.recover()
+        .then(() => toast(t("browserBookmarks.moved")))
+        .catch(() => toast(t("browserBookmarks.moveFailed"), "error"));
+    });
+    await reloadFromStorage();
+    render();
+    return { ok: false };
+  }
 }
 
 function bindEvents() {

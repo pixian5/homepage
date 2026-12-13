@@ -55,12 +55,69 @@
       if ((await stored()).settings.language !== "zh-CN") throw new Error("刷新后语言丢失");
       checks.push(...JSON.parse(sessionStorage.getItem("smoke-checks")), "刷新后数据与语言保留");
     } else {
+      if (config.browser === "chrome") {
+        // 通过真实后台事件验收，页面只调用书签接口，不加载自动置顶模块。
+        const root = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
+        const folder = await api.bookmarks.create({ parentId: root.id, title: "新书签一次置顶验收" });
+        const destination = await api.bookmarks.create({ parentId: root.id, title: "手动移动顺序验收" });
+        const children = (id = folder.id) => api.bookmarks.getChildren(id);
+        const assertOrder = async (expected, id = folder.id) => {
+          const actual = (await children(id)).map((node) => node.id);
+          if (JSON.stringify(actual) !== JSON.stringify(expected))
+            throw new Error(`书签顺序异常：${JSON.stringify(actual)}`);
+        };
+        try {
+          const first = await api.bookmarks.create({
+            parentId: folder.id,
+            title: "原有甲",
+            url: config.pageUrl + "#a",
+          });
+          const second = await api.bookmarks.create({
+            parentId: folder.id,
+            title: "原有乙",
+            url: config.pageUrl + "#b",
+          });
+          await waitFor(async () => (await children())[0]?.id === second.id, "第二条新收藏置顶");
+          // 用户排好旧书签后再收藏，必须完整保留原相对顺序。
+          await api.bookmarks.move(first.id, { parentId: folder.id, index: 0 });
+          const newest = await api.bookmarks.create({
+            parentId: folder.id,
+            title: "新收藏",
+            url: config.pageUrl + "#new",
+          });
+          await waitFor(async () => (await children())[0]?.id === newest.id, "新收藏后台置顶");
+          await assertOrder([newest.id, first.id, second.id]);
+          await api.bookmarks.move(newest.id, { parentId: folder.id, index: 2 });
+          await api.bookmarks.update(newest.id, { title: "用户调整后的新收藏" });
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await assertOrder([first.id, second.id, newest.id]);
+          await api.bookmarks.move(newest.id, { parentId: destination.id, index: 0 });
+          const later = await api.bookmarks.create({
+            parentId: destination.id,
+            title: "另一条新收藏",
+            url: config.pageUrl + "#later",
+          });
+          await waitFor(async () => (await children(destination.id))[0]?.id === later.id, "另一文件夹新收藏置顶");
+          await assertOrder([later.id, newest.id], destination.id);
+          await assertOrder([first.id, second.id]);
+          checks.push("浏览器新网址后台只置顶一次，手动调整和跨目录移动保留用户顺序");
+        } finally {
+          await api.bookmarks.removeTree(folder.id);
+          await api.bookmarks.removeTree(destination.id);
+        }
+      }
       {
         const homeBefore = await stored();
-        const nativeNode = (id) => document.querySelector(`#browserBookmarksTree [data-bookmark-id="${id}"]`);
+        const nativeNode = (id) =>
+          document.querySelector(
+            `#browserBookmarksTree [data-bookmark-id="${id}"], #browserBookmarksGrid [data-id="${id}"]`,
+          );
         await waitFor(() => !document.getElementById("browserBookmarks").classList.contains("hidden"), "原生书签入口");
         const nativeTree = await api.bookmarks.getTree();
-        const parent = nativeTree[0].children.find((node) => !node.url && !node.unmodifiable);
+        const parent =
+          nativeTree[0].children.find(
+            (node) => node.folderType === "bookmarks-bar" || node.id === "toolbar_____" || node.id === "1",
+          ) || nativeTree[0].children.find((node) => !node.url && !node.unmodifiable);
         if (!parent) throw new Error("测试浏览器缺少可写书签根目录");
         const folder = await api.bookmarks.create({ parentId: parent.id, title: "原生书签实时验收" });
         const destination = await api.bookmarks.create({ parentId: parent.id, title: "实时移动目录" });
@@ -70,14 +127,16 @@
           url: config.pageUrl,
         });
         try {
-          await waitFor(() => nativeNode(parent.id), "原生系统目录出现");
-          if (nativeNode(parent.id).getAttribute("aria-expanded") !== "true") nativeNode(parent.id).click();
+          if (nativeNode(parent.id)) throw new Error("书签栏容器不应增加左侧层级");
           await waitFor(() => nativeNode(folder.id), "原生新增文件夹实时出现");
           nativeNode(folder.id).click();
           await waitFor(() => nativeNode(bookmark.id), "原生新增书签实时出现");
           await api.bookmarks.update(bookmark.id, { title: "已改名 <安全文本>" });
-          await waitFor(() => nativeNode(bookmark.id)?.textContent === "已改名 <安全文本>", "原生改名实时刷新");
-          if (nativeNode(bookmark.id).querySelector("img")) throw new Error("原生书签标题未按文本渲染");
+          await waitFor(
+            () => nativeNode(bookmark.id)?.querySelector(".tile-title")?.textContent === "已改名 <安全文本>",
+            "原生改名实时刷新",
+          );
+          if (nativeNode(bookmark.id).querySelector(".tile-title img")) throw new Error("原生书签标题未按文本渲染");
           const previousTheme = document.documentElement.dataset.theme;
           const luminance = (rgb) => {
             const linear = rgb.map((channel) => {
@@ -89,9 +148,9 @@
           try {
             for (const theme of ["light", "dark"]) {
               document.documentElement.dataset.theme = theme;
-              const panelColor = getComputedStyle(document.getElementById("browserBookmarksPanel")).backgroundColor;
+              const panelColor = getComputedStyle(nativeNode(bookmark.id)).backgroundColor;
               const background = panelColor.match(/[\d.]+/g).map(Number);
-              const foreground = getComputedStyle(nativeNode(bookmark.id))
+              const foreground = getComputedStyle(nativeNode(bookmark.id).querySelector(".tile-title"))
                 .color.match(/[\d.]+/g)
                 .map(Number);
               const alpha = background[3] ?? 1;
@@ -110,7 +169,10 @@
           }
           const longTitle = "很长的浏览器书签标题".repeat(12);
           await api.bookmarks.update(bookmark.id, { title: longTitle });
-          await waitFor(() => nativeNode(bookmark.id)?.textContent === longTitle, "长书签标题刷新");
+          await waitFor(
+            () => nativeNode(bookmark.id)?.querySelector(".tile-title")?.textContent === longTitle,
+            "长书签标题刷新",
+          );
           const nativePanel = document.getElementById("browserBookmarksPanel");
           if (nativePanel.scrollWidth > nativePanel.clientWidth + 1) throw new Error("浏览器书签目录出现横向溢出");
           checks.push("浏览器原生目录深浅主题对比度和长标题边界");
@@ -128,7 +190,7 @@
           await waitFor(() => !nativeNode(bookmark.id), "书签移动后旧目录即时移除");
           nativeNode(destination.id).click();
           await waitFor(() => nativeNode(bookmark.id), "移动后新目录显示书签");
-          if (!nativeNode(destination.id).nextElementSibling?.contains(nativeNode(bookmark.id)))
+          if (!document.getElementById("browserBookmarksGrid").contains(nativeNode(bookmark.id)))
             throw new Error("原生书签移动后归属异常");
           await api.bookmarks.remove(bookmark.id);
           await waitFor(() => !nativeNode(bookmark.id), "原生删除实时刷新");
@@ -152,6 +214,62 @@
         }
         await waitFor(() => !nativeNode(folder.id) && !nativeNode(destination.id), "原生目录删除刷新");
         checks.push("浏览器原生书签实时增删改移、目录展开与点击打开");
+        click("#groupTabs [data-group-id]");
+        await waitFor(
+          () => document.getElementById("browserBookmarksView").classList.contains("hidden"),
+          "返回本程序书签",
+        );
+      }
+      {
+        const nativeTree = await api.bookmarks.getTree();
+        const bar = nativeTree[0].children.find(
+          (node) => node.folderType === "bookmarks-bar" || node.id === "toolbar_____" || node.id === "1",
+        );
+        if (!bar) throw new Error("缺少书签栏根目录");
+        const transferFolder = await api.bookmarks.create({ parentId: bar.id, title: "跨区移动目录" });
+        const nested = await api.bookmarks.create({ parentId: transferFolder.id, title: "嵌套跨区" });
+        await api.bookmarks.create({ parentId: nested.id, title: "跨区网址", url: "https://example.invalid/transfer" });
+        const sidebarNode = (id) => document.querySelector(`#browserBookmarksTree [data-bookmark-id="${id}"]`);
+        const drag = (source, target) => {
+          if (!source || !target) throw new Error("跨区拖拽缺少来源或目标");
+          const transfer = new DataTransfer();
+          source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
+          target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+          target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+          source.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
+        };
+        let imported;
+        await waitFor(() => sidebarNode(transferFolder.id), "书签栏目录与默认同级出现");
+        if (sidebarNode(bar.id)) throw new Error("书签栏不应作为额外层级");
+        const programTab = document.querySelector("#groupTabs [data-group-id]");
+        drag(sidebarNode(transferFolder.id), programTab);
+        await waitFor(async () => {
+          imported = Object.values((await stored()).nodes).find((node) => node.title === "跨区移动目录");
+          return imported;
+        }, "浏览器文件夹移入本程序");
+        await waitFor(() => !sidebarNode(transferFolder.id), "浏览器来源目录已移除");
+        let data = await stored();
+        if (data.nodes[imported.children[0]]?.title !== "嵌套跨区") throw new Error("导入丢失嵌套目录");
+        await waitFor(
+          () => document.querySelector(`#groupTabs [data-group-id="${imported.id}"]`),
+          "程序侧栏出现移入目录",
+        );
+        const importedTab = document.querySelector(`#groupTabs [data-group-id="${imported.id}"]`);
+        drag(importedTab, document.getElementById("btnBrowserBookmarks"));
+        let exported;
+        await waitFor(async () => {
+          exported = (await api.bookmarks.getChildren(bar.id)).find((node) => node.title === "跨区移动目录");
+          return exported;
+        }, "本程序文件夹移回浏览器");
+        await waitFor(async () => !(await stored()).nodes[imported.id], "程序来源写入删除墓碑");
+        const restored = (await api.bookmarks.getSubTree(exported.id))[0];
+        if (restored.children[0]?.children[0]?.url !== "https://example.invalid/transfer")
+          throw new Error("双向移动丢失嵌套网址");
+        data = await stored();
+        if (!data._syncMeta.nodeTombstones[imported.id]) throw new Error("程序来源缺少同步墓碑");
+        await api.bookmarks.removeTree(exported.id);
+        click("#groupTabs [data-group-id]");
+        checks.push("书签栏同级分区及文件夹双向拖动保留层级与同步墓碑");
       }
       click("#btnSettings");
       await waitFor(() => document.getElementById("settingLanguage"), "设置面板打开");

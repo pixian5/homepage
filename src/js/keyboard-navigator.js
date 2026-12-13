@@ -19,6 +19,7 @@ export function createKeyboardNavigator(options) {
 
   function handleKeydown(e) {
     if (!doc) return;
+    if (e.target?.closest?.("#browserBookmarksView, #browserBookmarksTree")) return;
     const cmdkOverlay = doc.getElementById?.("commandPaletteOverlay");
     if (cmdkOverlay && !cmdkOverlay.classList?.contains("hidden")) {
       return;

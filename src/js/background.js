@@ -4,6 +4,7 @@
  */
 
 import { createBackgroundSync } from "./background-sync.js";
+import { createBookmarkAutoTop } from "./bookmark-auto-top.js";
 import { createItemNode } from "./data-utils.js";
 import { writeSafariStableHomepage } from "./safari_native_storage.js";
 import { callExtensionApi, getChromeApi, isLocalTrimWarning } from "./shared-utils.js";
@@ -150,6 +151,7 @@ function serializeBookmarkWrite(task) {
 }
 
 const _bgApi = getChromeApi();
+createBookmarkAutoTop({ api: _bgApi }).start();
 if (_bgApi?.alarms?.onAlarm && _bgApi?.runtime?.onStartup) createBackgroundSync({ api: _bgApi }).start();
 if (_bgApi?.runtime?.onMessage) {
   _bgApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {

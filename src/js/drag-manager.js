@@ -188,7 +188,10 @@ var HomepageDragManager = (() => {
       tile.addEventListener("dragstart", (e) => {
         const { openFolderId } = deps.getState();
         dragState = { id: node.id, fromFolder: openFolderId };
-        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData?.("application/x-homepage-node", node.id);
+        }
       });
       tile.addEventListener("dragend", () => {
         dragState = null;
@@ -217,9 +220,10 @@ var HomepageDragManager = (() => {
      * @param {{groupId: string, fixedAllGroup?: boolean}} options
      */
     function bindSidebarFolderEvents(btn, { groupId, fixedAllGroup = false }) {
-      btn.addEventListener("dragstart", () => {
+      btn.addEventListener("dragstart", (event) => {
         if (fixedAllGroup) return;
         draggingGroupId = groupId;
+        event.dataTransfer?.setData?.("application/x-homepage-node", groupId);
         btn.classList.add("dragging");
       });
       btn.addEventListener("dragend", () => {

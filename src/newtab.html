@@ -51,6 +51,11 @@
           </div>
           <section id="browserBookmarks" class="browser-bookmarks hidden">
             <button id="btnBrowserBookmarks" class="group-tab" type="button" aria-expanded="false" aria-controls="browserBookmarksPanel">浏览器书签</button>
+            <div id="bookmarkTransferStatus" class="bookmark-transfer-status hidden" role="status">
+              <span id="bookmarkTransferMessage">上次移动尚未完成</span>
+              <button id="btnRetryBookmarkTransfer" class="icon-btn" type="button">重试移动</button>
+              <button id="btnCancelBookmarkTransfer" class="icon-btn" type="button">保留现有内容</button>
+            </div>
             <div id="browserBookmarksPanel" class="hidden">
               <p id="browserBookmarksStatus" class="browser-bookmark-status" role="status"></p>
               <button id="btnRetryBrowserBookmarks" class="icon-btn hidden" type="button">重试</button>
@@ -63,6 +68,13 @@
 
       <main class="main">
         <div id="grid" class="grid" role="grid" tabindex="0" aria-label="快捷按钮网格"></div>
+        <section id="browserBookmarksView" class="browser-bookmarks-view hidden">
+          <div class="browser-bookmarks-header">
+            <button id="btnBrowserBookmarksBack" class="icon-btn" type="button">返回</button>
+            <div id="browserBookmarksTitle" class="overlay-title"></div>
+          </div>
+          <div id="browserBookmarksGrid" class="grid" role="grid" tabindex="0" aria-label="浏览器书签"></div>
+        </section>
       <div id="emptyState" class="empty-state hidden">
         <div class="empty-box">
           <div class="empty-title">还没有快捷按钮</div>

@@ -1,10 +1,30 @@
 /** 浏览器原生书签的实时侧栏，只在页面内保存读取快照。 */
+
+import { createGridRenderer } from "./grid-renderer.js";
 import { callExtensionApi, normalizeUrl } from "./shared-utils.js";
 
 var HomepageBrowserBookmarks = (() => {
-  function createBrowserBookmarks({ api, elements, t, openBookmark, expandSidebar, doc = document, logger = console }) {
-    const { section, toggle, panel, tree, status, retry } = elements;
-    const expandedFolders = new Set();
+  function createBrowserBookmarks({
+    api,
+    elements,
+    t,
+    openBookmark,
+    expandSidebar,
+    getSettings = () => ({}),
+    iconManager,
+    getHomepageDrag,
+    getSearchQuery = () => "",
+    moveAcross,
+    onMoveError = () => {},
+    selectNative = () => {},
+    doc = document,
+    logger = console,
+  }) {
+    const { section, toggle, panel, tree, status, retry, view, grid, back, title, homepageGrid, emptyState } = elements;
+    let nativeTree = [];
+    let toolbarId = null;
+    let selectedId = null;
+    let active = false;
     const bookmarkListeners = [];
     const permissionListeners = [];
     let roots = [];
@@ -45,6 +65,13 @@ var HomepageBrowserBookmarks = (() => {
         control.textContent = t(control.dataset.bookmarkI18n);
       }
       section.setAttribute("aria-busy", String(busy || !!readPromise));
+      if (back) back.textContent = t("folder.back");
+      const moveMessage = doc.getElementById?.("bookmarkTransferMessage");
+      if (moveMessage) moveMessage.textContent = t("browserBookmarks.moveFailed");
+      const retryMove = doc.getElementById?.("btnRetryBookmarkTransfer");
+      if (retryMove) retryMove.textContent = t("browserBookmarks.retryMove");
+      const cancelMove = doc.getElementById?.("btnCancelBookmarkTransfer");
+      if (cancelMove) cancelMove.textContent = t("browserBookmarks.keepCopies");
     }
 
     function renderNodes(nodes, parent) {
@@ -54,8 +81,9 @@ var HomepageBrowserBookmarks = (() => {
         if (node.url && !url) continue;
         const item = doc.createElement("li");
         const control = doc.createElement(url ? "a" : "button");
-        control.className = "browser-bookmark-entry";
+        control.className = "group-tab browser-bookmark-entry";
         control.dataset.bookmarkId = node.id;
+        control.dataset.short = (node.title || "?").slice(0, 1);
         control.textContent = node.title || (url ? url : t("browserBookmarks.untitledFolder"));
         if (!node.title && !url) control.dataset.bookmarkI18n = "browserBookmarks.untitledFolder";
         control.title = url ? `${node.title || url}\n${url}` : control.textContent;
@@ -70,32 +98,10 @@ var HomepageBrowserBookmarks = (() => {
           control.addEventListener("auxclick", open);
         } else {
           control.type = "button";
-          const isOpen = expandedFolders.has(node.id);
-          control.classList.add("browser-bookmark-folder");
-          control.setAttribute("aria-expanded", String(isOpen));
-          control.addEventListener("click", () => {
-            if (expandedFolders.has(node.id)) expandedFolders.delete(node.id);
-            else expandedFolders.add(node.id);
-            renderTree();
-          });
-          item.appendChild(control);
-          if (isOpen) {
-            const children = doc.createElement("ul");
-            children.className = "browser-bookmark-list";
-            // 折叠文件夹不创建子节点，大书签库仅渲染当前展开路径。
-            renderNodes(node.children || [], children);
-            if (!children.children.length) {
-              const empty = doc.createElement("li");
-              empty.className = "browser-bookmark-empty";
-              empty.dataset.bookmarkI18n = "browserBookmarks.empty";
-              empty.textContent = t("browserBookmarks.empty");
-              children.appendChild(empty);
-            }
-            item.appendChild(children);
-          }
-          parent.appendChild(item);
-          continue;
+          control.classList.toggle("active", active && selectedId === node.id);
+          control.addEventListener("click", () => openFolder(node.id));
         }
+        bindNativeDrag(control, node);
         item.appendChild(control);
         parent.appendChild(item);
       }
@@ -115,7 +121,138 @@ var HomepageBrowserBookmarks = (() => {
         (target || toggle).focus({ preventScroll: true });
       }
       updateLabels();
+      renderActive();
     }
+
+    function findNode(id, nodes = nativeTree) {
+      for (const node of nodes) {
+        if (node.id === id) return node;
+        const child = findNode(id, node.children || []);
+        if (child) return child;
+      }
+      return null;
+    }
+
+    const nativeDragType = "application/x-homepage-browser-bookmark";
+    let draggedNativeId = null;
+    function bindNativeDrag(control, node) {
+      const isSystem =
+        !node.parentId ||
+        node.folderType ||
+        ["0", "1", "2", "3", "root________", "toolbar_____", "menu________", "unfiled_____", "mobile______"].includes(
+          node.id,
+        );
+      control.draggable = !isSystem && !node.unmodifiable;
+      control.addEventListener("dragstart", (event) => {
+        if (!control.draggable) {
+          event.preventDefault();
+          return;
+        }
+        draggedNativeId = node.id;
+        event.dataTransfer?.setData(nativeDragType, node.id);
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      });
+      control.addEventListener("dragend", () => {
+        draggedNativeId = null;
+      });
+      bindNativeDrop(control, () => (node.url ? node.parentId : node.id));
+    }
+
+    function bindNativeDrop(control, parent) {
+      control.addEventListener("dragover", (event) => {
+        if (
+          !getHomepageDrag?.() &&
+          !draggedNativeId &&
+          !Array.from(event.dataTransfer?.types || []).some((type) =>
+            [nativeDragType, "application/x-homepage-node"].includes(type),
+          )
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        control.classList.add("drop-target");
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      });
+      control.addEventListener("dragleave", () => control.classList.remove("drop-target"));
+      control.addEventListener("drop", (event) => {
+        const homeId = getHomepageDrag?.() || event.dataTransfer?.getData("application/x-homepage-node");
+        const nativeId = draggedNativeId || event.dataTransfer?.getData(nativeDragType);
+        if (!homeId && !nativeId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        control.classList.remove("drop-target");
+        const parentId = parent();
+        if (!parentId) return;
+        const action = homeId
+          ? moveAcross?.({ direction: "to_browser", id: homeId, targetId: parentId })
+          : callExtensionApi(api, api.bookmarks, "move", [nativeId, { parentId }]).then(refresh);
+        void Promise.resolve(action).catch((error) => {
+          logger.warn("[bookmarks] 移动失败", error?.message);
+          onMoveError(error);
+        });
+        draggedNativeId = null;
+      });
+    }
+
+    function renderActive() {
+      if (!view) return;
+      doc.body.classList.toggle("browser-bookmarks-active", active);
+      view.classList.toggle("hidden", !active);
+      homepageGrid?.classList.toggle("hidden", active);
+      if (!active) return;
+      emptyState?.classList.add("hidden");
+      const node = findNode(selectedId) || findNode(toolbarId);
+      selectedId = node?.id || null;
+      title.textContent = node?.title || t("browserBookmarks.title");
+      for (const button of doc.querySelectorAll?.("#groupTabs .active, #recentTab.active") || [])
+        button.classList.remove("active");
+      nativeRenderer?.renderGrid();
+    }
+
+    function openFolder(id) {
+      expandSidebar?.();
+      selectedId = id;
+      active = true;
+      selectNative();
+      renderTree();
+    }
+
+    const currentNodes = () =>
+      (findNode(selectedId)?.children || [])
+        .filter((node) => node.type !== "separator" && (!node.url || normalizeUrl(node.url)))
+        .map((node) => ({
+          ...node,
+          type: node.url ? "item" : "folder",
+          children: (node.children || []).map((child) => child.id),
+          iconType: "auto",
+        }));
+    const nativeRenderer = grid
+      ? createGridRenderer({
+          getElements: () => ({ grid, folderGrid: null, emptyState: null }),
+          getData: () => ({ settings: { ...getSettings(), keyboardNav: true } }),
+          getState: () => ({ activeGroupId: selectedId, openFolderId: null }),
+          getCurrentNodes: currentNodes,
+          getRecentItems: () => [],
+          getSearchQuery,
+          loadIconCache: async () => ({}),
+          iconManager,
+          dragManager: { bindTileDragEvents: (tile, node) => bindNativeDrag(tile, findNode(node.id) || node) },
+          selectionMgr: { has: () => false, isBatchModeActive: () => false },
+          touchDrag: { isClickSuppressed: () => false, bindTileTouchEvents() {} },
+          tooltipMgr: { scheduleShow() {}, hideTooltip() {} },
+          openModeMgr: { openCard: openBookmark },
+          openFolder,
+          openUrl: (url) => openBookmark(url, null),
+          openContextMenu() {},
+          toast() {},
+          t,
+          isRecentGroup: () => false,
+          qs: () => null,
+          updateEmptyState: () => {
+            emptyState?.classList.add("hidden");
+          },
+        })
+      : null;
 
     async function refresh() {
       if (!started || !granted || importing) return;
@@ -129,7 +266,17 @@ var HomepageBrowserBookmarks = (() => {
             const result = await callExtensionApi(api, api.bookmarks, "getTree");
             if (!started || !granted || generation !== currentGeneration) continue;
             // Chrome 和 Firefox 的无标题根节点只负责容纳系统书签目录。
-            roots = (result || []).flatMap((node) => (!node.parentId && !node.url ? node.children || [] : [node]));
+            nativeTree = result || [];
+            const systemRoots = nativeTree.flatMap((node) =>
+              !node.parentId && !node.url ? node.children || [] : [node],
+            );
+            const bars = systemRoots.filter(
+              (node) => node.folderType === "bookmarks-bar" || node.id === "toolbar_____" || node.id === "1",
+            );
+            toolbarId = bars[0]?.id || systemRoots[0]?.id;
+            const barIds = new Set(bars.length ? bars.map((node) => node.id) : [toolbarId]);
+            // 书签栏的直接子项与本程序的默认文件夹同级，两个区域各自保存数据。
+            roots = systemRoots.flatMap((node) => (barIds.has(node.id) ? node.children || [] : [node]));
             statusKey = "";
             renderTree();
             logger.info("[bookmarks] 浏览器书签已刷新", { rootCount: roots.length });
@@ -186,7 +333,9 @@ var HomepageBrowserBookmarks = (() => {
         importing = false;
         dirty = false;
         roots = [];
-        expandedFolders.clear();
+        nativeTree = [];
+        active = false;
+        renderActive();
         tree.replaceChildren();
         statusKey = "browserBookmarks.permission";
       }
@@ -262,6 +411,16 @@ var HomepageBrowserBookmarks = (() => {
       toggle.addEventListener("click", activate);
       retry.addEventListener("click", retryRead);
       tree.addEventListener("keydown", handleNavigationKey);
+      view?.addEventListener("keydown", handleNavigationKey);
+      if (view) {
+        back.addEventListener("click", () => {
+          const parentId = findNode(selectedId)?.parentId;
+          if (parentId && parentId !== nativeTree[0]?.id) openFolder(parentId);
+          else deactivate();
+        });
+        bindNativeDrop(grid, () => selectedId || toolbarId);
+      }
+      bindNativeDrop(toggle, () => toolbarId);
       doc.addEventListener("visibilitychange", restore);
       listen(
         api.permissions?.onAdded,
@@ -293,10 +452,27 @@ var HomepageBrowserBookmarks = (() => {
       toggle.removeEventListener("click", activate);
       retry.removeEventListener("click", retryRead);
       tree.removeEventListener("keydown", handleNavigationKey);
+      view?.removeEventListener("keydown", handleNavigationKey);
       doc.removeEventListener("visibilitychange", restore);
     }
 
-    return { start, stop, refresh, updateLabels };
+    function deactivate() {
+      active = false;
+      renderActive();
+      renderTree();
+    }
+    const nativeSource = (event) => draggedNativeId || event?.dataTransfer?.getData(nativeDragType);
+    return {
+      start,
+      stop,
+      refresh,
+      updateLabels,
+      renderActive,
+      deactivate,
+      nativeSource,
+      isActive: () => active,
+      openFolder,
+    };
   }
 
   return { createBrowserBookmarks };

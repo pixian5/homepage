@@ -337,6 +337,10 @@ var HomepageGridRenderer = (() => {
      * 普通分组仅在无节点且未关闭提示时显示引导。
      */
     function updateEmptyState() {
+      if (deps.updateEmptyState) {
+        deps.updateEmptyState();
+        return;
+      }
       const elements = deps.getElements();
       const { activeGroupId } = deps.getState();
       const emptyTitle = deps.qs(".empty-title", elements.emptyState);

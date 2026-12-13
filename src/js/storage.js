@@ -372,6 +372,8 @@ export async function saveData(data, useSync = false, options = {}) {
       if (!latest.ok) return "storage_read_failed";
       // 其它页面清除了整库时不允许旧页面重建它。
       if (!latest.value || typeof latest.value !== "object") return "storage_conflict";
+      // 跨浏览器移动在同一写锁内核对来源，避免删除等待期间被其它页面编辑的书签。
+      options.validateLatest?.(latest.value);
       candidate = rebaseHomepageChanges(baseline, snapshot, latest.value);
       candidate.lastUpdated = Math.max(Number(snapshot.lastUpdated) || 0, Number(latest.value.lastUpdated) || 0);
       const latestTs = Number(latest.value.lastUpdated) || 0;

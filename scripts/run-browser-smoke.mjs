@@ -165,6 +165,7 @@ export async function runBrowser(browser, options = {}) {
         'const open = () => api.tabs.create({ url: "newtab.html" });',
         "api.runtime.onInstalled.addListener(open);",
         "api.runtime.onStartup.addListener(open);",
+        'let smokeOwnerTabId = null; api.runtime.onMessage.addListener((message, _sender, reply) => { if (message?.type !== "homepage_smoke_claim") return; if (smokeOwnerTabId === null) smokeOwnerTabId = message.tabId; reply({ claimed: smokeOwnerTabId === message.tabId }); });',
         'let scenarioClaimed = false; api.runtime.onMessage.addListener((message, _sender, reply) => { if (message?.type !== "homepage_test_claim") return; const claimed = !scenarioClaimed; scenarioClaimed = true; reply({ claimed }); });',
       ].join("\n") + "\n",
     );

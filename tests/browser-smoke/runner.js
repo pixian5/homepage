@@ -38,6 +38,21 @@
     [...document.querySelectorAll("#grid .tile")].find((item) => item.textContent.includes("冒烟书签"));
   let failure = null;
   try {
+    if (!dragFrame) {
+      // 安装及启动事件可能各打开首页，整套修改数据的冒烟只由同一标签执行，重载后保留归属。
+      const current = await api.tabs.getCurrent();
+      let claim;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        try {
+          claim = await api.runtime.sendMessage({ type: "homepage_smoke_claim", tabId: current.id });
+          if (claim) break;
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!claim) throw new Error("无法取得浏览器冒烟执行归属");
+      if (!claim.claimed) return;
+      await api.tabs.update(current.id, { active: true });
+    }
     const reloaded = sessionStorage.getItem("smoke-reload") === "1";
     if (!reloaded && !dragFrame) await api.storage.local.set({ [config.storageKey]: config.fixture });
     await new Promise((resolve, reject) => {

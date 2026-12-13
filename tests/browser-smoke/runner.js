@@ -422,8 +422,27 @@
           () => document.getElementById("grid").scrollWidth <= document.getElementById("grid").clientWidth + 1,
           "调宽后右侧网格不溢出",
         );
+        // 打开及关闭验证用网页后，火狐可能激活另一初始标签页，先恢复测试页的真实焦点。
+        const currentTab = await api.tabs.getCurrent();
+        await api.tabs.update(currentTab.id, { active: true });
+        if (api.windows?.update) await api.windows.update(currentTab.windowId, { focused: true });
         handle.focus();
-        await waitFor(() => parseFloat(getComputedStyle(handle, "::after").opacity) > 0.9, "分界线聚焦后显示");
+        try {
+          await waitFor(() => parseFloat(getComputedStyle(handle, "::after").opacity) > 0.9, "分界线聚焦后显示");
+        } catch (error) {
+          throw new Error(
+            error.message +
+              " " +
+              JSON.stringify({
+                focused: document.hasFocus(),
+                active: document.activeElement?.id,
+                visibility: document.visibilityState,
+                matchesFocus: handle.matches(":focus"),
+                opacity: getComputedStyle(handle, "::after").opacity,
+                display: getComputedStyle(handle).display,
+              }),
+          );
+        }
         handle.blur();
         await waitFor(() => parseFloat(getComputedStyle(handle, "::after").opacity) < 0.1, "分界线离开后隐藏");
         checks.push("侧栏分界线拖动调宽、保存及离开隐藏");

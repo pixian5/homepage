@@ -157,9 +157,15 @@
     const popup = await import(api.runtime.getURL("popup.js"));
     const webTab = await api.tabs.create({ url: config.pageUrl, active: true });
     const deadline = Date.now() + 10000;
-    while (Date.now() < deadline && (await api.tabs.get(webTab.id)).status !== "complete")
+    let loadedTab;
+    while (Date.now() < deadline) {
+      loadedTab = await api.tabs.get(webTab.id);
+      // 新标签初始空白页也可能报告 complete，必须等到目标网址的导航完成。
+      if (loadedTab.status === "complete" && loadedTab.url === config.pageUrl) break;
       await new Promise((resolve) => setTimeout(resolve, 40));
-    check(await popup.openBookmarkSidebar(webTab, data, "left"), "网页侧栏打开失败");
+    }
+    check(loadedTab?.status === "complete" && loadedTab.url === config.pageUrl, "目标网页加载超时");
+    check(await popup.openBookmarkSidebar(loadedTab, data, "left"), "网页侧栏打开失败");
     await api.scripting.executeScript({
       target: { tabId: webTab.id },
       func: () => {
@@ -181,7 +187,7 @@
   } catch (error) {
     await fetch(config.reportUrl, {
       method: "POST",
-      body: JSON.stringify({ browser: config.browser, checks, failure: error.stack || String(error) }),
+      body: JSON.stringify({ browser: config.browser, checks, failure: String(error) + "\n" + (error.stack || "") }),
     });
   }
 })();

@@ -44,7 +44,11 @@
       <aside class="sidebar" aria-label="分组">
         <button id="recentTab" class="group-tab recent-tab">历史</button>
         <div class="sidebar-navigation">
-          <div id="groupTabs" class="group-tabs vertical"></div>
+          <!-- 本程序分组与新增入口先显示，浏览器书签统一放在后面。 -->
+          <div class="homepage-bookmarks">
+            <div id="groupTabs" class="group-tabs vertical"></div>
+            <button id="btnAddGroup" class="icon-btn add-group">新增分组</button>
+          </div>
           <section id="browserBookmarks" class="browser-bookmarks hidden">
             <button id="btnBrowserBookmarks" class="group-tab" type="button" aria-expanded="false" aria-controls="browserBookmarksPanel">浏览器书签</button>
             <div id="browserBookmarksPanel" class="hidden">
@@ -54,7 +58,6 @@
             </div>
           </section>
         </div>
-        <button id="btnAddGroup" class="icon-btn add-group">新增分组</button>
         <button id="btnToggleSidebar" class="icon-btn add-group toggle-btn">收起</button>
       </aside>
 

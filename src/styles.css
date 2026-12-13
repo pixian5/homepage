@@ -843,6 +843,9 @@ body {
 .sidebar .group-tabs.vertical {
   overflow: visible;
 }
+.homepage-bookmarks > .add-group {
+  width: 100%;
+}
 
 .browser-bookmarks {
   min-width: 0;
@@ -1073,24 +1076,28 @@ body {
   .sidebar {
     flex-direction: row;
     flex-wrap: nowrap;
-    align-items: center;
+    align-items: flex-start;
     justify-content: flex-start;
     overflow-x: auto;
-    overflow-y: hidden;
+    overflow-y: auto;
     gap: 8px;
     padding: 0;
     min-height: 56px;
-    height: 56px;
+    height: auto;
+    max-height: 45vh;
     -webkit-overflow-scrolling: touch;
   }
   .recent-tab {
-    margin-bottom: 0;
+    margin: 8px 0 0;
     flex: 0 0 auto;
-    align-self: center;
+    align-self: flex-start;
   }
   .group-tab {
     flex: 0 0 auto;
     align-self: center;
+  }
+  .sidebar > .recent-tab {
+    align-self: flex-start;
   }
   .group-tabs.vertical {
     flex: 0 0 auto;
@@ -1101,6 +1108,27 @@ body {
     overflow: visible;
     padding: 0;
     align-items: center;
+  }
+  /* 小窗口按同一顺序横向排列，浏览器书签跟在本程序分组及新增入口之后。 */
+  .sidebar-navigation,
+  .homepage-bookmarks {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    min-width: max-content;
+    overflow: visible;
+  }
+  .sidebar-navigation {
+    align-items: flex-start;
+    padding: 8px 0;
+  }
+  .homepage-bookmarks > .add-group {
+    width: auto;
+  }
+  .browser-bookmarks {
+    flex: 0 0 auto;
+    margin-top: 0;
   }
   .sidebar > .add-group:last-child {
     margin-top: 0;

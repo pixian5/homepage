@@ -517,6 +517,30 @@
             frame.style.width = width + "px";
             const grid = frame.contentDocument.getElementById("grid");
             await waitFor(() => grid.querySelector('[data-id="smoke_layout_29"]'), "缩放后卡片渲染");
+            await waitFor(
+              () => !frame.contentDocument.getElementById("browserBookmarks").classList.contains("hidden"),
+              "浏览器书签区域可见",
+            );
+            const homepageBookmarks = frame.contentDocument.querySelector(".homepage-bookmarks");
+            const browserBookmarks = frame.contentDocument.getElementById("browserBookmarks");
+            const addGroup = frame.contentDocument.getElementById("btnAddGroup");
+            if (
+              homepageBookmarks.nextElementSibling !== browserBookmarks ||
+              !homepageBookmarks.contains(addGroup) ||
+              !homepageBookmarks.querySelector('[data-group-id="smoke_drag_a"]') ||
+              !homepageBookmarks.querySelector('[data-group-id="smoke_drag_b"]')
+            )
+              throw new Error("浏览器书签未放在全部本程序分组及新增入口之后");
+            const programRect = homepageBookmarks.getBoundingClientRect();
+            const browserRect = browserBookmarks.getBoundingClientRect();
+            if (width > 720 ? programRect.bottom > browserRect.top + 1 : programRect.right > browserRect.left + 1)
+              throw new Error(`宽度 ${width} 下浏览器书签显示顺序异常`);
+            if (width <= 720) {
+              const toggleRect = frame.contentDocument.getElementById("btnBrowserBookmarks").getBoundingClientRect();
+              const sidebarRect = frame.contentDocument.querySelector(".sidebar").getBoundingClientRect();
+              if (toggleRect.top < sidebarRect.top - 1 || toggleRect.bottom > sidebarRect.bottom + 1)
+                throw new Error(`宽度 ${width} 下浏览器书签入口被裁切`);
+            }
             let metrics;
             try {
               await waitFor(() => {
@@ -542,6 +566,7 @@
             }
           }
           checks.push("五种窗口宽度与大字号固定八列右侧完整显示");
+          checks.push("浏览器书签在全部本程序分组和新增入口之后");
           if (api.tabs?.setZoom) {
             const currentTab = await api.tabs.getCurrent();
             for (const factor of [1.25, 1.5, 2, 1]) {

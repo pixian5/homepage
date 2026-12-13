@@ -277,6 +277,20 @@ describe("grid-renderer createTileElement", () => {
 });
 
 describe("grid-renderer renderGrid", () => {
+  it("宽敞密度按真实间距和滚动条占位选列，最右卡片不越界", async () => {
+    const { renderer, elements, data } = setup({ nodes: NODES, groupNodes: ["itm_a"] });
+    data.settings.gridDensity = "spacious";
+    Object.defineProperty(elements.grid, "clientWidth", { configurable: true, value: 1350 });
+    elements.grid.getBoundingClientRect = () => ({ width: 1370 });
+    globalThis.getComputedStyle = () => ({ columnGap: "22px", paddingLeft: "4px", paddingRight: "32px" });
+    await renderer.renderGrid();
+    assert.ok(elements.grid.style.gridTemplateColumns.startsWith("repeat(7,"));
+    data.settings.fixedLayout = true;
+    data.settings.fixedCols = 24;
+    Object.defineProperty(elements.grid, "clientWidth", { configurable: true, value: 400 });
+    await renderer.renderGrid();
+    assert.ok(elements.grid.style.gridTemplateColumns.startsWith("repeat(7,"));
+  });
   it("mounts tiles in order with layout vars applied", async () => {
     const { renderer, elements } = setup({
       nodes: NODES,

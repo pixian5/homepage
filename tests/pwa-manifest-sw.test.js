@@ -1,8 +1,7 @@
 /**
  * PWA 离线闭环测试：
  * - manifest.webmanifest 字段结构完整性（name/start_url/display/主题与背景色/图标清单）；
- * - sw.js 缓存清单与策略状态机：预缓存核心资源清单、install 逐项容错、activate 清旧缓存、
- *   fetch 的 Cache-First / Stale-While-Revalidate / 导航回退；
+ * - sw.js 缓存清单与策略状态机：完整安装、保留前版、发布内资源固定与导航回退；
  * - registerServiceWorkerIfNeeded 的环境判定（扩展跳过 / 非安全上下文跳过 / 注册成功与失败）。
  */
 
@@ -77,11 +76,93 @@ describe("sw.js cache manifest & strategy", () => {
     new vm.Script(code, { filename: "sw.js" });
   });
 
+  it("安装中断保留旧缓存，完整升级等待旧页退出并保留前一版本", async () => {
+    const vm = await import("node:vm");
+    const original = await readFile(swUrl, "utf8");
+    const code = original.replace(/const RELEASE_VERSION = "[^"]+";/, 'const RELEASE_VERSION = "9.0.2";');
+    const names = new Set(["homepage-pwa-9.0.0", "homepage-pwa-9.0.1", "other-cache"]);
+    const handlers = {};
+    let failInstall = true;
+    let networkReads = 0;
+    const context = vm.createContext({
+      self: {
+        location: { href: "https://test.invalid/app/sw.js", origin: "https://test.invalid" },
+        addEventListener: (name, handler) => {
+          handlers[name] = handler;
+        },
+        skipWaiting: () => {
+          throw new Error("不能提前替换旧页面");
+        },
+        clients: {
+          claim: () => {
+            throw new Error("不能接管旧页面");
+          },
+        },
+      },
+      caches: {
+        keys: async () => [...names],
+        delete: async (name) => names.delete(name),
+        open: async (name) => {
+          names.add(name);
+          return {
+            addAll: async () => {
+              if (failInstall) throw new Error("resource_download_failed");
+            },
+            match: async (request) =>
+              String(request.url || request).includes("app.js") ? new Response("cached-v2") : null,
+          };
+        },
+      },
+      fetch: async () => {
+        networkReads += 1;
+        return new Response("network-v3");
+      },
+      Request,
+      Response,
+      URL,
+      console: { info() {}, warn() {} },
+    });
+    vm.runInContext(code, context);
+    const invoke = async (name) => {
+      let task;
+      handlers[name]({
+        waitUntil: (promise) => {
+          task = promise;
+        },
+      });
+      return task;
+    };
+    await assert.rejects(invoke("install"), /resource_download_failed/);
+    assert.equal(names.has("homepage-pwa-9.0.2"), false);
+    assert.equal(names.has("homepage-pwa-9.0.1"), true);
+    failInstall = false;
+    await invoke("install");
+    await invoke("activate");
+    assert.deepEqual([...names].sort(), ["homepage-pwa-9.0.1", "homepage-pwa-9.0.2", "other-cache"]);
+    let response;
+    handlers.fetch({
+      request: new Request("https://test.invalid/app/js/app.js"),
+      respondWith: (promise) => {
+        response = promise;
+      },
+    });
+    assert.equal(await (await response).text(), "cached-v2");
+    assert.equal(networkReads, 0);
+    handlers.fetch({
+      request: new Request("https://test.invalid/app/js/data-utils.js"),
+      respondWith: (promise) => {
+        response = promise;
+      },
+    });
+    assert.equal((await response).status, 503);
+    assert.equal(networkReads, 0);
+  });
+
   it("registers fetch/activate handlers and keeps api requests off-line-scoped", async () => {
     const handlers = {};
     const cacheApi = {
       open: async () => ({
-        add: async () => {},
+        addAll: async () => {},
         match: async () => null,
         put: async () => {},
       }),
@@ -92,7 +173,7 @@ describe("sw.js cache manifest & strategy", () => {
       },
     };
     const selfMock = {
-      location: { origin: "http://127.0.0.1:8899" },
+      location: { origin: "http://127.0.0.1:8899", href: "http://127.0.0.1:8899/sw.js" },
       skipWaiting: async () => {},
       clients: { claim: async () => {} },
       addEventListener: (type, fn) => {

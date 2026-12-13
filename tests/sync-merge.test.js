@@ -19,7 +19,7 @@ import {
   syncDocumentToHomepageShape,
   toSyncDocument,
 } from "../src/js/sync_projection.js";
-import { mergeSettingsByClock } from "../src/js/sync_settings.js";
+import { mergeSettingsByClock, stampChangedSyncSettings } from "../src/js/sync_settings.js";
 
 function baseData(overrides = {}) {
   return {
@@ -47,6 +47,18 @@ function baseData(overrides = {}) {
 }
 
 describe("sync_policy", () => {
+  it("设置编辑在系统时钟回拨后仍推进已接收的未来版本", () => {
+    const data = baseData({
+      _syncMeta: { settingsClock: { language: { updatedAt: 9000, updatedBy: "peer" } } },
+      settings: { language: "en" },
+    });
+    stampChangedSyncSettings(data, { language: "zh-CN" }, { deviceId: "local", now: 1000 });
+    assert.equal(data._syncMeta.settingsClock.language.updatedAt, 9001);
+    const merged = mergeSettingsByClock(data.settings, { language: "zh-CN" }, data._syncMeta.settingsClock, {
+      language: { updatedAt: 9000, updatedBy: "peer" },
+    });
+    assert.equal(merged.settings.language, "en");
+  });
   it("budget levels", () => {
     assert.equal(syncBytesBudgetLevel(0), "green");
     assert.equal(syncBytesBudgetLevel(SYNC_TOTAL_SOFT_BYTES), "yellow");

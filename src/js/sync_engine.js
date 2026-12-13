@@ -3,6 +3,7 @@
  */
 
 import { rebaseHomepageChanges } from "./local-data-merge.js";
+import { createRuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { isLocalTrimWarning } from "./shared-utils.js";
 import { createSyncConflictResolver } from "./sync_conflict_resolver.js";
 import { decryptSyncDocument, encryptSyncDocument, isEncryptedSyncEnvelope } from "./sync_crypto.js";
@@ -106,6 +107,7 @@ let _saveLocal = async () => null;
 let _createSafety = async () => {};
 /** @type {object|null} */
 let _pendingConflictRemote = null;
+const syncDiagnostics = createRuntimeDiagnostics();
 
 /**
  * @param {{
@@ -253,7 +255,29 @@ function enqueue(task) {
   // 同一扩展的多个页面串行处理同步事务，避免重试和口令恢复互相抢占。
   const execute = () => {
     const locks = globalThis.navigator?.locks;
-    return typeof locks?.request === "function" ? locks.request("homepage_sync_operation", task) : task();
+    const measuredTask = async () => {
+      const startedAt = Date.now();
+      try {
+        const result = await task();
+        syncDiagnostics.debugLog("sync_operation", {
+          durationMs: Date.now() - startedAt,
+          ok: result?.ok,
+          reason: result?.reason || "",
+          status: _status.status,
+        });
+        return result;
+      } catch (error) {
+        syncDiagnostics.debugLog("sync_operation", {
+          durationMs: Date.now() - startedAt,
+          ok: false,
+          reason: "exception",
+        });
+        throw error;
+      }
+    };
+    return typeof locks?.request === "function"
+      ? locks.request("homepage_sync_operation", measuredTask)
+      : measuredTask();
   };
   const run = _chain.then(execute, execute).finally(async () => {
     try {

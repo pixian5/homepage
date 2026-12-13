@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import { createRuntimeDiagnostics, DEBUG_LOG_KEY, DEBUG_PERSIST_KEY } from "../src/js/runtime-diagnostics.js";
+import {
+  createRuntimeDiagnostics,
+  DEBUG_LOG_KEY,
+  DEBUG_PERSIST_KEY,
+  sanitizeDiagnosticValue,
+} from "../src/js/runtime-diagnostics.js";
 
 function createMockStorage(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -21,6 +26,60 @@ function createMockStorage(initial = {}) {
 }
 
 describe("runtime-diagnostics", () => {
+  test("诊断导出剔除凭据、历史日志口令和恢复记录并保留错误与耗时", () => {
+    const storage = createMockStorage({
+      [DEBUG_LOG_KEY]: JSON.stringify([
+        {
+          event: "legacy",
+          payload: {
+            token: "tok_old",
+            rotation: { oldPassphrase: "old_pass" },
+            detail: "Bearer bearer_secret https://user:pass@sync.test/?token=query_secret",
+          },
+        },
+        { event: "sync_operation", payload: { reason: "network_error", durationMs: 42, message: "known_phrase" } },
+      ]),
+    });
+    const diagnostics = createRuntimeDiagnostics({
+      storage,
+      getApi: () => ({ runtime: { getManifest: () => ({ version: "27.6.6" }) } }),
+    });
+    const report = diagnostics.buildSyncDiagnosticReport({
+      state: { status: "error", lastError: "network_error", rotation: { newPassphrase: "ignored_phrase" } },
+      outbox: [
+        {
+          attempts: 2,
+          maxAttempts: 12,
+          lastError: "timeout",
+          nextRetryAtMs: 5000,
+          payload: { token: "payload_secret" },
+        },
+      ],
+      settings: { syncE2eePassphrase: "known_phrase", syncServerToken: "current_token" },
+      now: 1000,
+    });
+    const text = JSON.stringify(report);
+    for (const secret of [
+      "tok_old",
+      "old_pass",
+      "bearer_secret",
+      "query_secret",
+      "user:pass",
+      "known_phrase",
+      "ignored_phrase",
+      "payload_secret",
+      "current_token",
+    ])
+      assert.equal(text.includes(secret), false, secret);
+    assert.equal(report.appVersion, "27.6.6");
+    assert.equal(report.logs[1].payload.durationMs, 42);
+    assert.equal(report.sync.lastError, "network_error");
+    assert.equal(report.outbox[0].nextRetryAtMs, 5000);
+    assert.equal(
+      sanitizeDiagnosticValue({ nested: { authorization: "auth_secret" } }).nested.authorization,
+      "[已隐藏]",
+    );
+  });
   test("debugLog appends logs and truncates to maxEntries", () => {
     const storage = createMockStorage();
     const logs = [];

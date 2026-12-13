@@ -364,7 +364,8 @@ export async function saveData(data, useSync = false, options = {}) {
     if (!area) return "no_api";
     const baseline = inheritedBaseline || homepageReadBaselines.get(data);
     const snapshot = deepClone(data);
-    let candidate = deepClone(snapshot);
+    // 三方合并本身生成独立结果，只有无读取基线时才额外复制待写快照。
+    let candidate;
     let rebased = false;
     if (baseline) {
       const latest = await storageGetLocal(area, ROOT_KEY);
@@ -378,6 +379,8 @@ export async function saveData(data, useSync = false, options = {}) {
         rebased = true;
         console.info("[homepage] 合并其它标签页更新", { baselineTs: baseline.lastUpdated, latestTs });
       }
+    } else {
+      candidate = deepClone(snapshot);
     }
     const err = await saveDataToArea(candidate, false);
     if (!err || err.startsWith("local_trimmed_")) {

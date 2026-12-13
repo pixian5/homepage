@@ -38,9 +38,48 @@ let resolveReport;
 const report = new Promise((resolve) => {
   resolveReport = resolve;
 });
+let pwaVersion = 1;
+let pwaMissing = false;
+let pwaOffline = false;
+const pwaPrefix = `/${nonce}/pwa/`;
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
+    if (url.pathname === `/${nonce}/pwa-config` && req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const config = JSON.parse(body);
+      pwaVersion = config.version ?? pwaVersion;
+      pwaMissing = config.missing ?? pwaMissing;
+      pwaOffline = config.offline ?? pwaOffline;
+      res.end("ok");
+      return;
+    }
+    if (url.pathname.startsWith(pwaPrefix)) {
+      res.setHeader("Cache-Control", "no-store");
+      const file = url.pathname.slice(pwaPrefix.length);
+      if (pwaOffline || (pwaMissing && file === "js/data-utils.js")) {
+        res.writeHead(503).end("simulated unavailable");
+        return;
+      }
+      if (file === "sw.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        const worker = await readFile(path.join(root, "src/sw.js"), "utf8");
+        res.end(worker.replace(/const RELEASE_VERSION = "[^"]+";/, `const RELEASE_VERSION = "99.0.${pwaVersion}";`));
+      } else if (file === "newtab.html") {
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(
+          '<!doctype html><title>PWA release probe</title><script type="module" src="/tests/web-storage-e2e/pwa-probe.js"></script>',
+        );
+      } else if (file.endsWith(".js")) {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(`export const release = ${pwaVersion};`);
+      } else {
+        res.setHeader("Content-Type", file.endsWith(".css") ? "text/css" : "application/octet-stream");
+        res.end("synthetic release asset");
+      }
+      return;
+    }
     if (url.pathname === `/${nonce}/report` && req.method === "POST") {
       let body = "";
       for await (const chunk of req) {
@@ -58,11 +97,17 @@ const server = createServer(async (req, res) => {
       );
       return;
     }
-    if (req.method !== "GET" || !/^\/(src\/js\/[^/]+\.js|tests\/web-storage-e2e\/runner\.js)$/.test(url.pathname)) {
+    if (
+      req.method !== "GET" ||
+      !/^\/(src\/(js\/[^/]+\.js|styles\.css)|tests\/web-storage-e2e\/(runner|pwa-probe)\.js)$/.test(url.pathname)
+    ) {
       res.writeHead(404).end();
       return;
     }
-    res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+    res.setHeader(
+      "Content-Type",
+      url.pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
+    );
     res.end(await readFile(path.join(root, url.pathname.slice(1))));
   } catch {
     res.writeHead(500).end();
@@ -101,7 +146,7 @@ try {
   child.once("close", (code, signal) => {
     resolveReport({ ok: false, error: `浏览器在返回报告前退出（${signal ?? code}）\n${output}` });
   });
-  timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 30000);
+  timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 55000);
   const result = await report;
   assert.equal(result.ok, true, JSON.stringify(result));
   console.log(JSON.stringify({ browser: binary, ...result }, null, 2));

@@ -1,8 +1,42 @@
-import { getChromeApi } from "./storage.js";
+import { getChromeApi } from "./shared-utils.js";
 
 export const DEBUG_LOG_KEY = "homepage_debug_log";
 export const DEBUG_PERSIST_KEY = "homepage_debug_persist";
 export const DEFAULT_MAX_DEBUG_LOG_ENTRIES = 200;
+
+/** 日志入库及导出共用脱敏，凭据字段、请求授权头和网址中的认证信息都不保留。 */
+export function sanitizeDiagnosticValue(value, secrets = []) {
+  const hidden = "[已隐藏]";
+  const redact = (entry, depth = 0) => {
+    if (depth > 12) return "[已截断]";
+    if (typeof entry === "string") {
+      let text = entry.replace(/\b(Bearer|Device)\s+[^\s"'<>]+/gi, "$1 " + hidden);
+      text = text.replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1" + hidden + "@");
+      text = text.replace(
+        /([?&](?:[^=&\s]*(?:token|password|passphrase|secret|key)[^=&\s]*)=)[^&#\s]*/gi,
+        "$1" + hidden,
+      );
+      text = text.replace(
+        /((?:token|password|passphrase|secret|authorization|credential)\s*[=:]\s*)[^\s,;]+/gi,
+        "$1" + hidden,
+      );
+      for (const secret of secrets.filter((item) => typeof item === "string" && item))
+        text = text.split(secret).join(hidden);
+      return text.slice(0, 4000);
+    }
+    if (Array.isArray(entry)) return entry.slice(0, 200).map((item) => redact(item, depth + 1));
+    if (!entry || typeof entry !== "object") return entry;
+    return Object.fromEntries(
+      Object.entries(entry).map(([key, item]) => [
+        key,
+        /token|password|passphrase|secret|authorization|rotation|credential|cookie|recovery/i.test(key)
+          ? hidden
+          : redact(item, depth + 1),
+      ]),
+    );
+  };
+  return redact(value);
+}
 
 /**
  * 创建运行时诊断与调试管理器
@@ -35,7 +69,7 @@ export function createRuntimeDiagnostics(options = {}) {
   }
 
   function debugLog(event, payload = {}) {
-    const entry = { ts: Date.now(), event, payload };
+    const entry = { ts: Date.now(), event, payload: sanitizeDiagnosticValue(payload) };
     try {
       const storage = getStorage();
       if (storage) {
@@ -78,7 +112,8 @@ export function createRuntimeDiagnostics(options = {}) {
     try {
       const storage = getStorage();
       const raw = storage?.getItem(DEBUG_LOG_KEY);
-      return raw ? JSON.parse(raw) : [];
+      const logs = raw ? JSON.parse(raw) : [];
+      return Array.isArray(logs) ? logs : [];
     } catch (_e) {
       return [];
     }
@@ -94,6 +129,42 @@ export function createRuntimeDiagnostics(options = {}) {
     }
   }
 
+  /** 只导出状态摘要及日志，主页、书签与口令恢复记录不进入诊断文档。 */
+  function buildSyncDiagnosticReport({ state = {}, outbox = [], settings = {}, now = Date.now() } = {}) {
+    const secrets = [settings.syncServerToken, settings.syncDeviceSecret, settings.syncE2eePassphrase];
+    return sanitizeDiagnosticValue(
+      {
+        schema: "homepage.sync.diagnostics.v1",
+        exportedAt: new Date(now).toISOString(),
+        appVersion: getAppVersion(),
+        runtime: getRuntimeInfo(),
+        sync: {
+          enabled: !!settings.syncEnabled,
+          status: state.status || "off",
+          lastError: state.lastError || "",
+          lastPullAt: state.lastPullAt || 0,
+          lastPushAt: state.lastPushAt || 0,
+          remoteRevision: state.lastRemoteRevision || 0,
+          remoteEpoch: state.lastRemoteEpoch || 0,
+        },
+        outbox: outbox.map((item) => ({
+          attempts: item.attempts,
+          maxAttempts: item.maxAttempts,
+          nextRetryAtMs: item.nextRetryAtMs,
+          lastError: item.lastError,
+        })),
+        logs: getDebugLogs()
+          .filter((entry) => entry && typeof entry === "object")
+          .map((entry) => ({
+            ts: entry.ts,
+            event: entry.event,
+            payload: entry.payload,
+          })),
+      },
+      secrets,
+    );
+  }
+
   return {
     debugLog,
     getRuntimeInfo,
@@ -101,5 +172,6 @@ export function createRuntimeDiagnostics(options = {}) {
     shouldDebugPersist,
     getDebugLogs,
     clearDebugLogs,
+    buildSyncDiagnosticReport,
   };
 }

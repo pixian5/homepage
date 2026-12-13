@@ -23,6 +23,9 @@ var HomepageSyncSettingsPanel = (() => {
       estimateSyncProjectionBytes,
       getOrCreateDeviceId,
       getSyncStatus,
+      getOutboxSummary,
+      buildSyncDiagnosticReport,
+      downloadJsonFile,
       getPendingConflict,
       reloadSyncState,
       resolveDocConflict,
@@ -42,6 +45,7 @@ var HomepageSyncSettingsPanel = (() => {
     } = { ...(ctx?.ui || {}), ...(ctx?.deps || {}) };
 
     let devicesReqSeq = 0;
+    let statusReqSeq = 0;
 
     function openSyncConflictModal() {
       const pending = getPendingConflict();
@@ -161,11 +165,14 @@ var HomepageSyncSettingsPanel = (() => {
     async function refreshSyncStatusLine() {
       const el = $("syncStatusLine");
       if (!el) return;
+      const request = ++statusReqSeq;
       try {
         // 状态可能由 background 或别的标签页写入；先同步一次存储再渲染，
         // 避免打开设置时把 need_setup 显示成 idle（进而隐藏「解决冲突」）。
         const st = await reloadSyncState();
+        const outbox = getOutboxSummary ? await getOutboxSummary() : [];
         const deviceId = await getOrCreateDeviceId();
+        if (request !== statusReqSeq || $("syncStatusLine") !== el) return;
         const bytes =
           st.bytesEstimate || estimateSyncProjectionBytes(getData(), { deviceId, docId: st.docId || "doc_ui" });
         const level = st.budgetLevel || syncBytesBudgetLevel(bytes);
@@ -200,7 +207,13 @@ var HomepageSyncSettingsPanel = (() => {
         const lastLabel = ` · ${
           lastAt > 0 ? t("settings.sync.lastSync", { time: formatSyncTime(lastAt) }) : t("settings.sync.lastSync.none")
         }`;
-        el.textContent = `${t(statusKey)} · ${via}${intervalLabel}${lastLabel} · ${t("settings.sync.size", { size: kb })} · ${t(budgetKey)}${err}`;
+        const waiting = outbox.filter(
+          (item) => Number(item.attempts) < Number(item.maxAttempts) && item.nextRetryAtMs > 0,
+        );
+        const nextRetry = waiting.length ? Math.min(...waiting.map((item) => item.nextRetryAtMs)) : 0;
+        const retryLabel = nextRetry ? ` · ${t("settings.sync.nextRetry", { time: formatSyncTime(nextRetry) })}` : "";
+        const pendingLabel = ` · ${t("settings.sync.pendingCount", { count: outbox.length })}`;
+        el.textContent = `${t(statusKey)} · ${via}${intervalLabel}${lastLabel}${pendingLabel}${retryLabel} · ${t("settings.sync.size", { size: kb })} · ${t(budgetKey)}${err}`;
         el.dataset.level =
           st.status === "error" || st.status === "quota" || st.status === "need_setup" || st.status === "device_retired"
             ? "red"
@@ -210,6 +223,7 @@ var HomepageSyncSettingsPanel = (() => {
           resolveBtn.classList.toggle("hidden", !(st.hasConflict || st.status === "need_setup"));
         }
       } catch (e) {
+        if (request !== statusReqSeq) return;
         console.warn("refreshSyncStatusLine failed", e);
         el.textContent = "";
       }
@@ -527,6 +541,19 @@ var HomepageSyncSettingsPanel = (() => {
     }
 
     function bindButtons() {
+      $("btnSyncDiagnostics")?.addEventListener("click", async () => {
+        await runWithButtonState($("btnSyncDiagnostics"), t("settings.sync.diagnosticsExporting"), async () => {
+          try {
+            const state = await reloadSyncState();
+            const outbox = await getOutboxSummary();
+            const report = buildSyncDiagnosticReport({ state, outbox, settings: getData().settings });
+            downloadJsonFile(`homepage-diagnostics-${Date.now()}.json`, report);
+            toast(t("settings.sync.diagnosticsExported"));
+          } catch (error) {
+            toast(t("settings.sync.diagnosticsFailed", { reason: error?.message || "export_failed" }), "error");
+          }
+        });
+      });
       $("btnSyncTestServer")?.addEventListener("click", async () => {
         const btn = $("btnSyncTestServer");
         await runWithButtonState(btn, t("settings.sync.testing"), async () => {

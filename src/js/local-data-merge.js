@@ -3,9 +3,11 @@
  * 保留完整本地字段（上传图标、长标题、备份、凭据），不能复用会裁剪字段的云端同步投影。
  */
 import { collectPlacementSnapshot } from "./data-utils.js";
+import { createRuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { comparePlacementVersion } from "./sync_policy.js";
 
 var HomepageLocalDataMerge = (() => {
+  const diagnostics = createRuntimeDiagnostics();
   const copy = (value) => (value === undefined ? undefined : structuredClone(value));
   const isRecord = (value) => value && typeof value === "object" && !Array.isArray(value);
 
@@ -22,17 +24,19 @@ var HomepageLocalDataMerge = (() => {
 
   /** 按相邻锚点插入新增 ID，避免一侧新增书签被另一侧完整列表覆盖。 */
   function insertMissing(result, desired) {
+    const members = new Set(result);
     for (let index = 0; index < desired.length; index += 1) {
       const id = desired[index];
-      if (result.includes(id)) continue;
-      const after = desired.slice(index + 1).find((other) => result.includes(other));
+      if (members.has(id)) continue;
+      const after = desired.slice(index + 1).find((other) => members.has(other));
       const before = desired
         .slice(0, index)
         .reverse()
-        .find((other) => result.includes(other));
+        .find((other) => members.has(other));
       const target =
         after !== undefined ? result.indexOf(after) : before !== undefined ? result.indexOf(before) + 1 : result.length;
       result.splice(target, 0, id);
+      members.add(id);
     }
     return result;
   }
@@ -81,15 +85,70 @@ var HomepageLocalDataMerge = (() => {
     return copy(local);
   }
 
+  /** 仅字段编辑时线性核对结构，避免为整库重建四套位置与裁决记录。 */
+  function samePlacementStructure(left, right) {
+    if (!left?.nodes || !right?.nodes || !Array.isArray(left.groups) || !Array.isArray(right.groups)) return false;
+    const groups = new Map(right.groups.map((group) => [group.id, group]));
+    if (groups.size !== left.groups.length) return false;
+    for (const group of left.groups) {
+      const other = groups.get(group.id);
+      if (
+        !other ||
+        group.deletedAt !== other.deletedAt ||
+        group.purgedAt !== other.purgedAt ||
+        !equal(group.nodes, other.nodes)
+      )
+        return false;
+    }
+    const ids = Object.keys(left.nodes);
+    if (ids.length !== Object.keys(right.nodes).length) return false;
+    return ids.every((id) => {
+      const node = left.nodes[id];
+      const other = Object.hasOwn(right.nodes, id) ? right.nodes[id] : null;
+      return (
+        !!node &&
+        !!other &&
+        node.type === other.type &&
+        node.deletedAt === other.deletedAt &&
+        node.purgedAt === other.purgedAt &&
+        (node.type !== "folder" || equal(node.children, other.children))
+      );
+    });
+  }
+
+  /** 旧数据含重复、孤儿或环时仍走完整修复，快速路径只接收有效树。 */
+  function hasValidPlacementTree(data) {
+    const seen = new Set();
+    const stack = data.groups
+      .filter((group) => !group.deletedAt && !group.purgedAt)
+      .flatMap((group) => group.nodes || []);
+    while (stack.length) {
+      const id = stack.pop();
+      const node = Object.hasOwn(data.nodes, id) ? data.nodes[id] : null;
+      if (!node || node.deletedAt || node.purgedAt || seen.has(id)) return false;
+      seen.add(id);
+      if (node.type === "folder") for (const child of node.children || []) stack.push(child);
+    }
+    return Object.entries(data.nodes).every(([id, node]) => node?.deletedAt || node?.purgedAt || seen.has(id));
+  }
+
   function rebaseHomepageChanges(base, local, disk) {
     const result = merge(base, local, disk);
     if (!isRecord(result?.nodes) || !Array.isArray(result.groups)) return result;
+    if (samePlacementStructure(base, local) && samePlacementStructure(base, disk) && hasValidPlacementTree(base))
+      return result;
     const before = collectPlacementSnapshot(base);
     const localPlaces = collectPlacementSnapshot(local);
     const diskPlaces = collectPlacementSnapshot(disk);
     const mergedPlaces = collectPlacementSnapshot(result);
     const root = result.groups.find((group) => group.id === "grp_all") || result.groups[0];
     const winners = new Map();
+    const groupMaps = new Map(
+      [base, local, disk, result].map((data) => [
+        data,
+        new Map((data?.groups || []).map((group) => [group.id, group])),
+      ]),
+    );
 
     const version = (data, nodeId, placement) => {
       if (!placement) return null;
@@ -100,7 +159,7 @@ var HomepageLocalDataMerge = (() => {
       const parent =
         placement.parentKind === "folder"
           ? data?.nodes?.[placement.parentId]
-          : data?.groups?.find((group) => group.id === placement.parentId);
+          : groupMaps.get(data)?.get(placement.parentId);
       return {
         ...placement,
         updatedAt: Number(parent?.updatedAt || data?.lastUpdated) || 0,
@@ -123,6 +182,11 @@ var HomepageLocalDataMerge = (() => {
               ? left
               : right;
       if (localChanged && diskChanged && left && right && !equal(localPlaces[nodeId], diskPlaces[nodeId])) {
+        diagnostics.debugLog("placement_conflict", {
+          nodeId,
+          winnerParent: winner.parentId,
+          winnerAt: winner.updatedAt,
+        });
         console.info("[homepage] 裁决跨页面位置冲突", {
           nodeId,
           localParent: left.parentId,
@@ -134,9 +198,7 @@ var HomepageLocalDataMerge = (() => {
       if (!winner) winner = version(result, nodeId, mergedPlaces[nodeId]);
       if (!winner) continue;
       const parent =
-        winner.parentKind === "folder"
-          ? result.nodes[winner.parentId]
-          : result.groups.find((group) => group.id === winner.parentId);
+        winner.parentKind === "folder" ? result.nodes[winner.parentId] : groupMaps.get(result).get(winner.parentId);
       if (
         !parent ||
         parent.deletedAt ||
@@ -145,21 +207,25 @@ var HomepageLocalDataMerge = (() => {
       ) {
         if (!root) continue;
         console.warn("[homepage] 位置父容器已失效，恢复根目录", { nodeId, parentId: winner.parentId });
+        diagnostics.debugLog("placement_parent_missing", { nodeId, parentId: winner.parentId });
         winner = { ...winner, parentKind: "group", parentId: root.id, index: root.nodes.length };
       }
       winners.set(nodeId, winner);
     }
 
     // 不同页面同时互移文件夹也可能构成环，固定把环中最小 ID 挂回根目录。
+    const visited = new Set();
     for (const nodeId of [...winners.keys()].sort()) {
       const chain = [];
+      const offsets = new Map();
       let current = nodeId;
-      while (winners.get(current)?.parentKind === "folder") {
-        const repeated = chain.indexOf(current);
-        if (repeated >= 0) {
+      while (!visited.has(current) && winners.get(current)?.parentKind === "folder") {
+        const repeated = offsets.get(current);
+        if (repeated !== undefined) {
           const rescueId = chain.slice(repeated).sort()[0];
           if (root) {
             console.warn("[homepage] 并发移动形成文件夹环，恢复根目录", { nodeId: rescueId });
+            diagnostics.debugLog("placement_cycle", { nodeId: rescueId });
             winners.set(rescueId, {
               ...winners.get(rescueId),
               parentKind: "group",
@@ -169,9 +235,11 @@ var HomepageLocalDataMerge = (() => {
           }
           break;
         }
+        offsets.set(current, chain.length);
         chain.push(current);
         current = winners.get(current).parentId;
       }
+      for (const id of chain) visited.add(id);
     }
 
     const containers = [
@@ -180,8 +248,11 @@ var HomepageLocalDataMerge = (() => {
         .filter(([, node]) => node?.type === "folder")
         .map(([id, node]) => ({ kind: "folder", id, parent: node, key: "children" })),
     ];
+    const containerIndex = { group: new Map(), folder: new Map() };
     for (const container of containers) {
       const seen = new Set();
+      container.members = seen;
+      containerIndex[container.kind].set(container.id, container);
       container.parent[container.key] = (container.parent[container.key] || []).filter((id) => {
         const winner = winners.get(id);
         if (!winner || winner.parentKind !== container.kind || winner.parentId !== container.id || seen.has(id))
@@ -191,10 +262,11 @@ var HomepageLocalDataMerge = (() => {
       });
     }
     for (const [nodeId, winner] of winners) {
-      const container = containers.find((entry) => entry.kind === winner.parentKind && entry.id === winner.parentId);
+      const container = containerIndex[winner.parentKind]?.get(winner.parentId);
       const list = container?.parent[container.key];
-      if (!list || list.includes(nodeId)) continue;
+      if (!list || container.members.has(nodeId)) continue;
       list.splice(Math.max(0, Math.min(Number(winner.index) || 0, list.length)), 0, nodeId);
+      container.members.add(nodeId);
     }
     if (!isRecord(result._syncMeta)) result._syncMeta = {};
     result._syncMeta.placementClock = Object.fromEntries(winners);

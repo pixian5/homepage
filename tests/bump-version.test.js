@@ -57,6 +57,14 @@ describe("bump-version", async () => {
     }
   });
 
+  it("同步更新网页离线缓存发布版本", async () => {
+    await fs.mkdir(path.join(tmpDir, "src"));
+    await fs.writeFile(path.join(tmpDir, "src", "sw.js"), 'const RELEASE_VERSION = "0.0.1";\n');
+    const { run } = await import("../scripts/bump-version.mjs");
+    await run();
+    assert.match(await fs.readFile(path.join(tmpDir, "src", "sw.js"), "utf8"), /RELEASE_VERSION = "1.2.1"/);
+  });
+
   it("版本文件、锁文件及漂移的清单统一跟随包版本", async () => {
     await fs.writeFile(
       path.join(tmpDir, "package-lock.json"),

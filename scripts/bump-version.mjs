@@ -34,6 +34,17 @@ export async function run() {
     await fs.writeFile(path.join(root, file), JSON.stringify(json, null, 2) + "\n", "utf8");
   }
   await fs.writeFile(path.join(root, "VERSION"), `${version}\n`, "utf8");
+  // 网页离线资源随产品版本生成独立缓存，禁止升级时原地逐文件覆盖。
+  const workerFile = path.join(root, "src", "sw.js");
+  try {
+    const worker = await fs.readFile(workerFile, "utf8");
+    const updated = worker.replace(/const RELEASE_VERSION = "[^"]+";/, `const RELEASE_VERSION = "${version}";`);
+    if (updated === worker && !worker.includes(`const RELEASE_VERSION = "${version}";`))
+      throw new Error("离线缓存版本声明缺失");
+    await fs.writeFile(workerFile, updated, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   // JSON.stringify 的数组展开格式与 Biome 要求不一致（短数组应压成单行）。
   // 写完后走一次 Biome 格式化，避免每次构建都把 manifest 改成 Biome 眼中的错误格式。
   try {

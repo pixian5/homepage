@@ -1045,6 +1045,8 @@ async function init() {
       createDocId,
       getOrCreateDeviceId,
       getSyncStatus,
+      getOutboxSummary,
+      buildSyncDiagnosticReport: (options) => runtimeDiagnostics.buildSyncDiagnosticReport(options),
       getPendingConflict,
       reloadSyncState,
       resolveDocConflict,

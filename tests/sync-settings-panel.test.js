@@ -61,6 +61,7 @@ function setupPanel({
   rotateRes = { ok: true },
   resolveConflictImpl = async () => ({ ok: true }),
   pendingConflict = null,
+  outbox = [],
 } = {}) {
   const fields = new Map();
   const $ = (id) => {
@@ -113,6 +114,11 @@ function setupPanel({
       getSyncStatus: () => syncState,
       getPendingConflict: () => pendingConflict,
       reloadSyncState: async () => syncState,
+      getOutboxSummary: async () => outbox,
+      buildSyncDiagnosticReport: (options) => ({ schema: "test_diagnostics", pending: options.outbox.length }),
+      downloadJsonFile: (name, report) => {
+        calls.download = { name, report };
+      },
       resolveDocConflict: resolveConflictImpl,
       pullNow: async (reason) => {
         calls.pullNow.push(reason);
@@ -172,6 +178,17 @@ afterEach(() => {
 });
 
 describe("sync-settings-panel", () => {
+  it("显示待上传数量及下次重试并通过按钮导出诊断", async () => {
+    const h = setupPanel({ outbox: [{ attempts: 1, maxAttempts: 12, nextRetryAtMs: Date.now() + 60000 }] });
+    h.panel.bindButtons();
+    await h.panel.refreshSyncStatusLine();
+    assert.match(h.$("syncStatusLine").textContent, /settings.sync.pendingCount.*1/);
+    assert.match(h.$("syncStatusLine").textContent, /settings.sync.nextRetry/);
+    await h.$("btnSyncDiagnostics").click();
+    assert.equal(h.calls.download.report.pending, 1);
+    assert.match(h.calls.download.name, /^homepage-diagnostics-/);
+    assert.equal(h.toasts.at(-1).msg, "settings.sync.diagnosticsExported");
+  });
   it("合并已保存但上传失败时显示待上传提示", async () => {
     const h = setupPanel({
       pendingConflict: { localDocId: "doc_l", remoteDocId: "doc_r" },

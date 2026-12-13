@@ -151,6 +151,54 @@ it("目标文件夹已由另一页面删除时将存活书签保留在根目录"
   assert.ok(merged.nodes.a);
 });
 
+it("系统时间回拨与接收未来位置后再次移动仍保存最新归属", async () => {
+  const initial = moveFixture();
+  const store = mockStorage(initial);
+  const data = await loadDataFromArea();
+  const baseline = collectPlacementSnapshot(data);
+  moveNodeToFolder(data, "a", "fa");
+  stampChangedPlacementClock(data, baseline, { deviceId: "dev_a", now: 9000 });
+  const remote = toSyncDocument(data, { deviceId: "dev_a", docId: "doc_clock", writtenAt: 9000 });
+  await saveData(data);
+  let previousAt = data._syncMeta.placementClock.a.updatedAt;
+  for (const target of ["fb", "fa", "fb"]) {
+    const before = collectPlacementSnapshot(data);
+    moveNodeToFolder(data, "a", target);
+    stampChangedPlacementClock(data, before, { deviceId: "dev_a", now: 1000 });
+    assert.ok(data._syncMeta.placementClock.a.updatedAt > previousAt);
+    previousAt = data._syncMeta.placementClock.a.updatedAt;
+    assert.equal(await saveData(data), null);
+    assert.deepEqual(store.read().nodes[target].children, ["a"]);
+  }
+  const merged = mergeHomepage(data, remote, { deviceId: "dev_a", now: 1000 });
+  assert.equal(merged.state._syncMeta.placementClock.a.parentId, "fb");
+});
+
+it("纯字段编辑快速路径保留位置时钟且结果与输入相互独立", () => {
+  const base = moveFixture();
+  stampChangedPlacementClock(base, {}, { deviceId: "dev_a", now: 50 });
+  const local = structuredClone(base);
+  const disk = structuredClone(base);
+  local.nodes.a.title = "本页标题";
+  disk.settings.language = "fr";
+  const merged = rebaseHomepageChanges(base, local, disk);
+  assert.equal(merged.nodes.a.title, "本页标题");
+  assert.equal(merged.settings.language, "fr");
+  assert.deepEqual(merged._syncMeta.placementClock, base._syncMeta.placementClock);
+  merged.groups[0].nodes.push("synthetic");
+  assert.equal(base.groups[0].nodes.includes("synthetic"), false);
+});
+
+it("旧数据含重复归属时字段编辑仍执行结构修复", () => {
+  const base = moveFixture();
+  base.nodes.fa.children = ["a"];
+  const local = structuredClone(base);
+  local.nodes.a.title = "修改标题";
+  const merged = rebaseHomepageChanges(base, local, structuredClone(base));
+  assert.deepEqual(merged.groups[0].nodes, ["a", "fa", "fb"]);
+  assert.deepEqual(merged.nodes.fa.children, []);
+});
+
 it("抑制窗口内 A、B、A 连续写入保留两页新增，上传图标和长标题无损", async () => {
   const store = mockStorage();
   const a = await loadData();

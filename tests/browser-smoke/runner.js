@@ -63,6 +63,38 @@
       field("settingLanguage", "zh-CN");
       await waitFor(async () => (await stored()).settings.language === "zh-CN", "中文设置落盘");
       checks.push("设置打开与中英文切换落盘");
+      {
+        await waitFor(
+          () => document.getElementById("syncStatusLine")?.textContent.includes("待上传 0 项"),
+          "同步队列数量显示",
+        );
+        const createUrl = URL.createObjectURL;
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        let downloaded;
+        let filename;
+        URL.createObjectURL = (blob) => {
+          downloaded = blob;
+          return createUrl.call(URL, blob);
+        };
+        HTMLAnchorElement.prototype.click = function () {
+          filename = this.download;
+        };
+        try {
+          click("#btnSyncDiagnostics");
+          await waitFor(() => filename?.startsWith("homepage-diagnostics-"), "诊断文件下载入口");
+          const report = JSON.parse(await downloaded.text());
+          if (
+            report.schema !== "homepage.sync.diagnostics.v1" ||
+            report.appVersion !== api.runtime.getManifest().version ||
+            !Array.isArray(report.logs)
+          )
+            throw new Error("诊断文档结构或版本异常");
+        } finally {
+          URL.createObjectURL = createUrl;
+          HTMLAnchorElement.prototype.click = anchorClick;
+        }
+        checks.push("同步队列显示与诊断导出完整入口");
+      }
       // 点击遮罩触发真实关闭处理，不直接调用内部控制器。
       click("#modalOverlay");
       await waitFor(() => document.querySelector("#modalOverlay").classList.contains("hidden"), "关闭设置");
@@ -336,6 +368,43 @@
             );
           }
           checks.push("扩展双页拖拽事件并发保存与重载唯一归属");
+          const layoutData = await stored();
+          Object.assign(layoutData.settings, {
+            gridDensity: "spacious",
+            fontSize: 24,
+            lastTileSize: 160,
+            fixedLayout: true,
+            fixedCols: 8,
+          });
+          for (let index = 0; index < 30; index++) {
+            const id = "smoke_layout_" + index;
+            layoutData.nodes[id] = {
+              id,
+              type: "item",
+              title: "布局验收长标题 " + index,
+              url: "https://layout.invalid/" + index,
+              iconType: "color",
+            };
+            layoutData.groups[0].nodes.push(id);
+          }
+          layoutData.lastUpdated = Math.max(Date.now(), layoutData.lastUpdated + 1);
+          await api.storage.local.set({ [config.storageKey]: layoutData });
+          const frame = frames[0];
+          await loadFrame(frame, "layout");
+          for (const width of [1680, 1280, 900, 720, 375]) {
+            frame.style.width = width + "px";
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            const grid = frame.contentDocument.getElementById("grid");
+            await waitFor(() => grid.querySelector('[data-id="smoke_layout_29"]'), "缩放后卡片渲染");
+            const style = frame.contentWindow.getComputedStyle(grid);
+            const right = grid.getBoundingClientRect().left + grid.clientWidth - parseFloat(style.paddingRight);
+            if (
+              grid.scrollWidth > grid.clientWidth + 1 ||
+              [...grid.children].some((tile) => tile.getBoundingClientRect().right > right + 1)
+            )
+              throw new Error(`宽度 ${width} 下右侧卡片越界`);
+          }
+          checks.push("五种窗口宽度与大字号固定八列右侧完整显示");
         } finally {
           for (const frame of frames) frame.remove();
         }

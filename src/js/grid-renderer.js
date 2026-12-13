@@ -55,7 +55,6 @@ var HomepageGridRenderer = (() => {
     /** 渲染批次序号：新一轮渲染开始后，旧批次的异步图标更新作废 */
     let renderSeq = 0;
     /** 主网格布局缓存：文件夹覆盖层沿用主网格列数，避免小网格重新计算 */
-    let lastMainLayout = null;
 
     /**
      * 构建单个卡片元素并装配全部事件（各 manager 委托）。
@@ -200,22 +199,28 @@ var HomepageGridRenderer = (() => {
 
       // 布局基准：覆盖层用主网格宽度计算，保证与背后的主网格一致
       const referenceGrid = openFolderId ? elements.grid : grid;
-      const width = referenceGrid.getBoundingClientRect().width || referenceGrid.clientWidth || window.innerWidth;
       const settings = deps.getData()?.settings || {};
-      const density = DENSITY_GAPS[settings.gridDensity] || DENSITY_GAPS.standard;
-      const gap = density.gap || 16;
-      const style = getComputedStyle(referenceGrid);
-      const paddingX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-      const available = Math.max(0, width - paddingX);
+      const style = getComputedStyle(grid);
+      const fallbackGap = DENSITY_GAPS[settings.gridDensity] || DENSITY_GAPS.standard;
+      const gap = parseFloat(style.columnGap) || fallbackGap;
+      const contentWidth = (element) => {
+        const computed = getComputedStyle(element);
+        const borderX = (parseFloat(computed.borderLeftWidth) || 0) + (parseFloat(computed.borderRightWidth) || 0);
+        // clientWidth 已扣除滚动条占位，边界矩形宽度会多算右侧可用区域。
+        const width = element.clientWidth || element.getBoundingClientRect().width - borderX || window.innerWidth;
+        return Math.max(0, width - (parseFloat(computed.paddingLeft) || 0) - (parseFloat(computed.paddingRight) || 0));
+      };
+      const available = Math.min(contentWidth(referenceGrid), contentWidth(grid));
       const isMobileViewport = !!window.matchMedia?.("(max-width: 720px)").matches;
-      const baseSize = settings.lastTileSize || 96;
+      const baseSize = Math.max(MIN_TILE_SIZE, Math.min(MAX_TILE_SIZE, Number(settings.lastTileSize) || 96));
       const maxColumns = Math.max(1, Math.floor((available + gap) / (baseSize + gap)));
+      const fittingColumns = Math.max(1, Math.floor((available + gap) / (MIN_TILE_SIZE + gap)));
       let columns = maxColumns;
       if (settings.fixedLayout) {
-        const desired = Math.max(1, settings.fixedCols || 8);
-        columns = desired;
+        const desired = Math.max(1, Math.min(24, Math.floor(Number(settings.fixedCols) || 8)));
+        columns = Math.min(desired, fittingColumns);
       } else if (isMobileViewport) {
-        columns = Math.max(3, columns);
+        columns = Math.min(fittingColumns, Math.max(3, columns));
       }
       let tileSize = baseSize;
       const clampTile = (size) => Math.max(MIN_TILE_SIZE, Math.min(MAX_TILE_SIZE, size));
@@ -228,14 +233,8 @@ var HomepageGridRenderer = (() => {
       } else {
         tileSize = clampTile(baseSize);
       }
-      let iconSize = Math.max(18, Math.min(Math.floor(tileSize * 0.52), Math.round(tileSize * 0.58)));
-      if (!openFolderId) {
-        lastMainLayout = { columns, tileSize, iconSize };
-      } else if (lastMainLayout) {
-        columns = lastMainLayout.columns;
-        tileSize = lastMainLayout.tileSize;
-        iconSize = lastMainLayout.iconSize;
-      }
+      tileSize = Math.min(tileSize, Math.max(1, Math.floor((available - gap * (columns - 1)) / columns)));
+      const iconSize = Math.max(18, Math.min(Math.floor(tileSize * 0.52), Math.round(tileSize * 0.58)));
       grid.style.setProperty("--tile-size", `${tileSize}px`);
       grid.style.setProperty("--tile-icon", `${iconSize}px`);
       const tightLayout = columns >= 8;

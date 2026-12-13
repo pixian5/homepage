@@ -9,6 +9,7 @@ export { collectPlacementSnapshot };
 
 import {
   HOMEPAGE_SCHEMA_VERSION,
+  nextSyncTimestamp,
   SYNC_DOC_SCHEMA,
   SYNC_ICON_DATA_MAX_CHARS,
   SYNC_SETTINGS_WHITELIST,
@@ -65,6 +66,13 @@ export function stampChangedPlacementClock(data, baseline, { deviceId, now = Dat
   const existingClock = data?._syncMeta?.placementClock || {};
   const clock = {};
   const changed = [];
+  // 新移动必须晚于已经接收的版本，系统时间回拨也不能让旧位置重新获胜。
+  let observedAt = Number(data?.lastUpdated) || 0;
+  for (const entry of Object.values(existingClock)) {
+    const at = Number(entry?.updatedAt);
+    if (Number.isFinite(at)) observedAt = Math.max(observedAt, at);
+  }
+  const groups = new Map((data?.groups || []).map((group) => [group.id, group]));
   for (const [nodeId, placement] of Object.entries(current)) {
     const before = previous[nodeId];
     if (
@@ -75,7 +83,14 @@ export function stampChangedPlacementClock(data, baseline, { deviceId, now = Dat
       if (existingClock[nodeId]) clock[nodeId] = existingClock[nodeId];
       continue;
     }
-    clock[nodeId] = { ...placement, updatedAt: Number(now) || Date.now(), updatedBy: String(deviceId || "") };
+    const parent =
+      placement.parentKind === "folder" ? data.nodes?.[placement.parentId] : groups.get(placement.parentId);
+    const node = data.nodes?.[nodeId];
+    clock[nodeId] = {
+      ...placement,
+      updatedAt: nextSyncTimestamp(now, observedAt, parent?.updatedAt, node?.updatedAt),
+      updatedBy: String(deviceId || ""),
+    };
     changed.push(nodeId);
   }
   if (!data._syncMeta || typeof data._syncMeta !== "object") data._syncMeta = {};

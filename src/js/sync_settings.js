@@ -1,4 +1,4 @@
-import { SYNC_SETTINGS_WHITELIST } from "./sync_policy.js";
+import { nextSyncTimestamp, SYNC_SETTINGS_WHITELIST } from "./sync_policy.js";
 
 const SYNC_SETTING_KEYS = new Set(SYNC_SETTINGS_WHITELIST);
 
@@ -74,7 +74,7 @@ export function stampChangedSyncSettings(data, previousSettings = {}, ctx = {}) 
   if (!data._syncMeta || typeof data._syncMeta !== "object" || Array.isArray(data._syncMeta)) data._syncMeta = {};
   const clock = normalizeSettingsClock(data._syncMeta.settingsClock);
   for (const key of changed) {
-    clock[key] = { updatedAt: now, updatedBy: deviceId };
+    clock[key] = { updatedAt: nextSyncTimestamp(now, clock[key]?.updatedAt, data.lastUpdated), updatedBy: deviceId };
   }
   data._syncMeta.settingsClock = clock;
   return changed;

@@ -2,16 +2,17 @@
  * PWA 离线 Service Worker（纯 Web / PWA 模式）。
  *
  * 策略：
- * - install：预缓存离线核心静态资源（页面 / 样式 / 全部前端模块）；
- * - activate：清理旧版本 CacheStorage；
- * - fetch：同源 GET 走 Cache-First + 后台更新（Stale-While-Revalidate），
+ * - install：完整预缓存本次发布的页面、样式和前端模块，任一失败保留旧版本；
+ * - activate：旧页面关闭后切换，保留前一版完整缓存供回退；
+ * - fetch：发布内静态资源固定从该版缓存读取，避免新旧模块混用，
  *   导航请求无缓存时回退 newtab.html——离线打开即是完整应用。
  *
  * 仅在非扩展环境注册（见 shared-utils.registerServiceWorkerIfNeeded）；
  * 扩展环境自带打包资源，Service Worker 无意义且会干扰调试。
  */
 
-const CACHE_VERSION = "homepage-pwa-v5";
+const RELEASE_VERSION = "27.6.6";
+const CACHE_VERSION = "homepage-pwa-" + RELEASE_VERSION;
 
 /** 预缓存清单：页面外壳 + 样式 + 前端模块（与 scripts/firefox-modules.json 的 app 链路对应） */
 const PRECACHE_URLS = [
@@ -90,17 +91,18 @@ const PRECACHE_URLS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
-      const cache = await caches.open(CACHE_VERSION);
-      // 逐个放入：单个资源失败不阻塞整个安装（addAll 任一失败会整体回滚）
-      await Promise.all(
-        PRECACHE_URLS.map((url) =>
-          cache.add(new Request(url, { cache: "reload" })).catch((error) => {
-            console.warn("[sw] precache miss:", url, error?.message || error);
-          }),
-        ),
-      );
-      // 新版本装好后尽快接管，不等旧标签页全部关闭
-      await self.skipWaiting();
+      const existed = (await caches.keys()).includes(CACHE_VERSION);
+      try {
+        const cache = await caches.open(CACHE_VERSION);
+        await cache.addAll(
+          PRECACHE_URLS.map((url) => new Request(new URL(url, self.location.href), { cache: "reload" })),
+        );
+        console.info("[sw] 发布资源完整缓存，等待旧页面退出", RELEASE_VERSION);
+      } catch (error) {
+        if (!existed) await caches.delete(CACHE_VERSION);
+        console.warn("[sw] 新版本缓存失败，继续使用旧版本", RELEASE_VERSION, error?.message);
+        throw error;
+      }
     })(),
   );
 });
@@ -109,12 +111,19 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const names = await caches.keys();
+      const releases = names.filter((name) => /^homepage-pwa-\d+\.\d+\.\d+$/.test(name) && name !== CACHE_VERSION);
+      releases.sort((left, right) => {
+        const a = left.slice("homepage-pwa-".length).split(".").map(Number);
+        const b = right.slice("homepage-pwa-".length).split(".").map(Number);
+        return b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
+      });
+      const previous = releases[0];
       await Promise.all(
         names
-          .filter((name) => name.startsWith("homepage-pwa-") && name !== CACHE_VERSION)
+          .filter((name) => name.startsWith("homepage-pwa-") && name !== CACHE_VERSION && name !== previous)
           .map((name) => caches.delete(name)),
       );
-      await self.clients.claim();
+      // 不强行接管仍使用旧模块的页面，浏览器在安全的页面生命周期中激活。
     })(),
   );
 });
@@ -131,25 +140,14 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       const cache = await caches.open(CACHE_VERSION);
       const cached = await cache.match(request, { ignoreSearch: true });
-      if (cached) {
-        // Stale-While-Revalidate：先回缓存，后台更新下一版
-        event.waitUntil(
-          (async () => {
-            try {
-              const fresh = await fetch(request);
-              if (fresh?.ok) await cache.put(request, fresh.clone());
-            } catch (_e) {
-              // 离线时后台更新失败是预期情况
-            }
-          })(),
-        );
-        return cached;
+      if (cached) return cached;
+      const relativePath = url.pathname.slice(new URL("./", self.location.href).pathname.length);
+      if (PRECACHE_URLS.includes(relativePath)) {
+        console.warn("[sw] 发布资源缓存缺失", RELEASE_VERSION, relativePath);
+        return new Response("release resource unavailable", { status: 503 });
       }
       try {
         const fresh = await fetch(request);
-        if (fresh?.ok && fresh.type === "basic") {
-          await cache.put(request, fresh.clone());
-        }
         return fresh;
       } catch (_e) {
         // 导航请求无缓存也无网络：回退应用外壳

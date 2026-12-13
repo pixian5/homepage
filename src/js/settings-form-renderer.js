@@ -199,6 +199,7 @@ var HomepageSettingsFormRenderer = (() => {
           <button type="button" id="btnSyncImportBundle" class="icon-btn">${t("settings.sync.importBundle")}</button>
           <button type="button" id="btnSyncExportFile" class="icon-btn">${t("settings.sync.exportFile")}</button>
           <button type="button" id="btnSyncImportFile" class="icon-btn">${t("settings.sync.importFile")}</button>
+          <button type="button" id="btnSyncDiagnostics" class="icon-btn">${t("settings.sync.diagnosticsExport")}</button>
         </div>
         <input id="syncImportFileInput" type="file" accept="application/json,.json" class="hidden" />
         <input id="importBookmarksHtmlInput" type="file" accept=".html,text/html" class="hidden" />

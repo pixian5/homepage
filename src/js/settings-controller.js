@@ -60,7 +60,10 @@ var HomepageSettingsController = (() => {
       SETTINGS_SAVE_DELAY_MS,
     } = all;
 
-    const syncPanelCtl = createSyncSettingsPanel(_ctx);
+    const syncPanelCtl = createSyncSettingsPanel({
+      ..._ctx,
+      deps: { ..._ctx.deps, downloadJsonFile: (...args) => ieCtl.downloadJsonFile(...args) },
+    });
     const ieCtl = createImportExport(_ctx, syncPanelCtl.refreshSyncStatusLine);
 
     function openSettingsModal() {

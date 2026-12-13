@@ -5,6 +5,8 @@
   const api = globalThis.browser || globalThis.chrome;
   const checks = [];
   const errors = [];
+  const localSyncWarnings = [];
+  let toastObserver;
   const originalConsoleError = console.error;
   console.error = (...args) => {
     errors.push(args.map((a) => a?.stack || a?.message || String(a)).join(" "));
@@ -76,6 +78,16 @@
       );
       checks.push(...JSON.parse(sessionStorage.getItem("smoke-checks")), "刷新后数据与语言保留");
     } else {
+      // 连续记录本机操作产生的远端合并警告，覆盖稍后才到达的存储监听回调。
+      toastObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.matches?.(".toast-warning") && /另一[设設]备|另一設備|another device/i.test(node.textContent))
+              localSyncWarnings.push(node.textContent);
+          }
+        }
+      });
+      toastObserver.observe(document.getElementById("toastContainer"), { childList: true });
       if (config.browser === "chrome") {
         // 通过真实后台事件验收，页面只调用书签接口，不加载自动置顶模块。
         const root = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
@@ -268,12 +280,18 @@
         await waitFor(() => sidebarNode(transferFolder.id), "书签栏目录与默认同级出现");
         if (sidebarNode(bar.id)) throw new Error("书签栏不应作为额外层级");
         const programTab = document.querySelector("#groupTabs [data-group-id]");
+        document.getElementById("toastContainer").replaceChildren();
         drag(sidebarNode(transferFolder.id), programTab);
         await waitFor(async () => {
           imported = Object.values((await stored()).nodes).find((node) => node.title === "跨区移动目录");
           return imported;
         }, "浏览器文件夹移入本程序");
         await waitFor(() => !sidebarNode(transferFolder.id), "浏览器来源目录已移除");
+        await waitFor(
+          () => document.querySelector("#toastContainer .toast-success")?.textContent === "书签已移动到目标分组",
+          "浏览器移入本程序显示移动成功",
+        );
+        if (localSyncWarnings.length) throw new Error(`本机移动误报另一设备：${localSyncWarnings.join("；")}`);
         let data = await stored();
         if (data.nodes[imported.children[0]]?.title !== "嵌套跨区") throw new Error("导入丢失嵌套目录");
         await waitFor(
@@ -281,6 +299,7 @@
           "程序侧栏出现移入目录",
         );
         const importedTab = document.querySelector(`#groupTabs [data-group-id="${imported.id}"]`);
+        document.getElementById("toastContainer").replaceChildren();
         drag(importedTab, document.getElementById("browserBookmarksTree"));
         let exported;
         await waitFor(async () => {
@@ -288,6 +307,11 @@
           return exported;
         }, "本程序文件夹移回浏览器");
         await waitFor(async () => !(await stored()).nodes[imported.id], "程序来源写入删除墓碑");
+        await waitFor(
+          () => document.querySelector("#toastContainer .toast-success")?.textContent === "书签已移动到目标分组",
+          "本程序移回浏览器显示移动成功",
+        );
+        if (localSyncWarnings.length) throw new Error(`本机移动误报另一设备：${localSyncWarnings.join("；")}`);
         const restored = (await api.bookmarks.getSubTree(exported.id))[0];
         if (restored.children[0]?.children[0]?.url !== "https://example.invalid/transfer")
           throw new Error("双向移动丢失嵌套网址");
@@ -296,6 +320,7 @@
         await api.bookmarks.removeTree(exported.id);
         click("#groupTabs [data-group-id]");
         checks.push("书签栏同级分区及文件夹双向拖动保留层级与同步墓碑");
+        checks.push("本机双向移动只提示移动成功，无另一设备合并误报");
       }
       {
         const nativeTree = await api.bookmarks.getTree();
@@ -390,6 +415,7 @@
           }, "程序右侧网址拖到左侧全部");
           click("#groupTabs [data-group-id]");
           await waitFor(() => document.querySelector(`#grid [data-id="${programLink.id}"] img`), "根目录卡片重绘");
+          document.getElementById("toastContainer").replaceChildren();
           drag(
             document.querySelector(`#grid [data-id="${programLink.id}"] img`),
             sidebarNode(topLink.id),
@@ -402,6 +428,11 @@
             );
             return movedLink && !(await stored()).nodes[programLink.id];
           }, "程序右侧图片拖入左侧网址后方");
+          await waitFor(
+            () => document.querySelector("#toastContainer .toast-success")?.textContent === "书签已移动到目标分组",
+            "右侧拖到左侧显示移动成功",
+          );
+          if (localSyncWarnings.length) throw new Error(`右侧拖左侧误报另一设备：${localSyncWarnings.join("；")}`);
           const inserted = await api.bookmarks.getChildren(bar.id);
           if (
             inserted.findIndex((node) => node.id === movedLink.id) !==
@@ -588,6 +619,7 @@
         "撤销落盘",
       );
       checks.push("右键删除与撤销落盘");
+      if (localSyncWarnings.length) throw new Error(`本机操作误报另一设备：${localSyncWarnings.join("；")}`);
       if (errors.length) throw new Error(errors.join("；"));
       if (config.pageUrl && api?.tabs?.create && api?.scripting?.executeScript) {
         const popupMod = await import(api.runtime.getURL("popup.js"));
@@ -882,6 +914,8 @@
     if (errors.length) throw new Error(errors.join("；"));
   } catch (error) {
     failure = `${error?.message || error}\n${error?.stack || ""}`;
+  } finally {
+    toastObserver?.disconnect();
   }
   await fetch(config.reportUrl, {
     method: "POST",

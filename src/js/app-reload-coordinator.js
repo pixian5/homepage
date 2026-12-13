@@ -149,7 +149,6 @@ export function createAppReloadCoordinator({
   setActiveGroupId,
   getOpenFolderId,
   setOpenFolderId,
-  isPersistInFlight,
   loadData,
   pullNow,
   resetSettingsClockBaseline,
@@ -166,15 +165,13 @@ export function createAppReloadCoordinator({
   schedulePush,
   isStorageReadFailure = () => false,
   claimExternalReload = defaultClaimExternalReload,
-  toast,
-  t,
+  debugLog = () => {},
 }) {
   async function reloadFromStorage() {
     const prevActive = typeof getActiveGroupId === "function" ? getActiveGroupId() : null;
     const prevOpenFolder = typeof getOpenFolderId === "function" ? getOpenFolderId() : null;
     const currentData = typeof getData === "function" ? getData() : null;
     const prevLocalTs = Number(currentData?.lastUpdated || 0);
-    const prevPending = typeof isPersistInFlight === "function" ? isPersistInFlight() : false;
 
     // 先从磁盘重载 local（popup / 其它标签页 / sync_engine），再按写入来源决定是否触发同步
     const diskLocal = typeof loadData === "function" ? await loadData() : null;
@@ -209,13 +206,8 @@ export function createAppReloadCoordinator({
       resetPlacementClockBaseline(latestData);
     }
 
-    const newTs = Number(latestData?.lastUpdated || 0);
-    // merge 提示由 engine onMerged 负责；纯元数据回写不弹出覆盖提示
-    if (!wasSync && !isMetaOnly && newTs > prevLocalTs && prevLocalTs > 0 && !prevPending) {
-      if (typeof toast === "function" && typeof t === "function") {
-        toast(t("toast.syncOverwritten"), "warning");
-      }
-    }
+    // 磁盘时间戳只说明有写入，跨区拖动、弹窗和其它标签页也会推进。
+    // 另一设备的提示由同步引擎 onMerged 确认来源后统一发出。
 
     const nextActive = resolveActiveGroupId(prevActive, {
       getRootContainerById,
@@ -241,6 +233,14 @@ export function createAppReloadCoordinator({
       syncBackupBaseline(latestData);
     }
     const skipRender = isMetaOnly && isVisibleHomepageStateEqual(currentData, latestData);
+    debugLog("storage_reload", {
+      writeSource,
+      previousLastUpdated: prevLocalTs,
+      lastUpdated: Number(latestData?.lastUpdated || 0),
+      syncEnabled: wasSync,
+      claimedExternal,
+      skipRender,
+    });
     if (!skipRender && typeof render === "function") {
       render();
     }

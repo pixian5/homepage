@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createNotificationHub } from "../src/js/notification-hub.js";
 import {
   cancelScheduledPush,
   ensureDevicePairing,
@@ -117,6 +118,13 @@ describe("sync_engine remote-device attribution", () => {
       await waitForHealth(baseUrl, token);
       let data = baseData(baseUrl, token);
       const merged = [];
+      const toasts = [];
+      const notifications = createNotificationHub({
+        getData: () => data,
+        toast: (...args) => toasts.push(args),
+        t: (key) => key,
+        storage: { getItem: () => null, setItem() {} },
+      });
       _setDeviceIdForTests("dev_a");
       initSyncEngine({
         getData: () => data,
@@ -124,7 +132,11 @@ describe("sync_engine remote-device attribution", () => {
           data = next;
         },
         saveLocal: async () => null,
-        onMerged: async (_next, stats) => merged.push(stats),
+        onMerged: async (_next, stats) => {
+          merged.push(stats);
+          // 按首页的远端确认条件触发同一通知入口。
+          if (stats.applied && (stats.remoteNewer || stats.choice === "remote")) notifications.toastSyncMergedOnce();
+        },
       });
 
       const initial = await pushNow("initial");
@@ -147,6 +159,7 @@ describe("sync_engine remote-device attribution", () => {
       assert.equal(selfPrePull.ok, true);
       assert.equal(merged.at(-1)?.remoteNewer, false);
       assert.equal(merged.at(-1)?.remoteDeviceId, "dev_a");
+      assert.deepEqual(toasts, [], "本设备的远端回声不得提示另一设备");
 
       const afterSelf = await httpPullState({ baseUrl, token });
       assert.equal(afterSelf.ok, true);
@@ -165,6 +178,7 @@ describe("sync_engine remote-device attribution", () => {
       assert.equal(peerPrePull.ok, true);
       assert.equal(merged.at(-1)?.remoteNewer, true);
       assert.equal(merged.at(-1)?.remoteDeviceId, "dev_b");
+      assert.deepEqual(toasts, [["toast.syncOverwritten", "warning"]], "真实其它设备合并后仍应提示");
     } finally {
       _setDeviceIdForTests("");
       await stopServer(child);

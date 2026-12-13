@@ -312,7 +312,6 @@ function getAppReloadCoordinator() {
       setOpenFolderId: (id) => {
         openFolderId = id;
       },
-      isPersistInFlight: () => persistenceCoordinator?.isPersistInFlight() || false,
       loadData: () =>
         loadData({
           onBeforeInternalWrite: () =>
@@ -332,8 +331,7 @@ function getAppReloadCoordinator() {
       processPendingIconFetches: () => iconManager?.processPendingIconFetches(),
       consumeSaveToast,
       schedulePush,
-      toast,
-      t,
+      debugLog,
     });
   }
   return appReloadCoordinator;

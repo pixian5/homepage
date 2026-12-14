@@ -1100,9 +1100,41 @@
             );
           }
           for (const frame of frames) {
+            const currentTab = await api.tabs.get(smokeTab.id).catch(() => null);
+            // 超时前记录外层页面、两个子页和目标卡片状态，便于定位 Firefox 无头环境的等待阻塞。
+            const baselineDiagnostics = {
+              pageVisibility: document.visibilityState,
+              pageHasFocus: document.hasFocus(),
+              tabActive: currentTab?.active ?? null,
+              activationResultActive: activationResult?.active ?? null,
+              viewport: { width: window.innerWidth, height: window.innerHeight },
+              frames: frames.map((candidate, index) => {
+                const frameRect = candidate.getBoundingClientRect();
+                const childDocument = candidate.contentDocument;
+                const grid = childDocument?.getElementById("grid");
+                return {
+                  role: index === 0 ? "a" : "b",
+                  rect: {
+                    left: frameRect.left,
+                    right: frameRect.right,
+                    top: frameRect.top,
+                    bottom: frameRect.bottom,
+                  },
+                  width: candidate.contentWindow?.innerWidth ?? null,
+                  visibility: childDocument?.visibilityState || "",
+                  ready: childDocument?.documentElement.dataset.homepageReady || "",
+                  renderedCount: grid?.dataset.renderedCount || "",
+                  dragNodes: dragIds.map((id) => ({
+                    id,
+                    rendered: Boolean(grid?.querySelector('.tile[data-id="' + id + '"]')),
+                  })),
+                };
+              }),
+            };
+            const baselineWaitLabel = "两页加载相同并发拖动基线 " + JSON.stringify(baselineDiagnostics);
             await waitFor(
               () => dragIds.every((id) => frame.contentDocument.querySelector('#grid .tile[data-id="' + id + '"]')),
-              "两页加载相同并发拖动基线",
+              baselineWaitLabel,
             );
           }
           // 两次事件在同一任务内派发，保存链在两页都已编辑后才进入异步写盘。

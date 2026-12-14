@@ -73,13 +73,19 @@ function fixture() {
           Object.assign(storage, structuredClone(values));
           callback();
         },
-        remove(key, callback) {
-          delete storage[key];
+        remove(keys, callback) {
+          for (const key of Array.isArray(keys) ? keys : [keys]) delete storage[key];
           callback();
         },
       },
     },
     bookmarks: {
+      get(id, callback) {
+        if (state.failRead) throw new Error("read unavailable");
+        const node = find(id);
+        if (!node) throw new Error("missing");
+        callback([structuredClone(node)]);
+      },
       onRemoved: {
         addListener: (listener) => removedListeners.add(listener),
         removeListener: (listener) => removedListeners.delete(listener),
@@ -196,7 +202,8 @@ test("目标保存失败保留浏览器来源，重试复用目标编号避免�
   );
   assert.ok(find("native_folder"));
   assert.equal(Object.values(homepage().nodes).filter((node) => node.title === "大模型").length, 0);
-  const pendingId = storage.homepage_bookmark_transfer.converted.node.id;
+  const pendingId =
+    storage[`homepage_bookmark_transfer_payload_${storage.homepage_bookmark_transfer.id}`].converted.node.id;
   state.failHomeSave = false;
   await controller.recover();
   assert.ok(homepage().nodes[pendingId]);

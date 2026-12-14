@@ -40,6 +40,7 @@ import { createNodeOpsManager } from "./node-ops-manager.js";
 import { createNotificationHub } from "./notification-hub.js";
 import { createOpenModeManager } from "./open-mode-manager.js";
 import { createPersistenceCoordinator } from "./persistence-coordinator.js";
+import { matchesSearchQuery } from "./pinyin-match.js";
 import { createRuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { createSearchManager } from "./search-manager.js";
 import { createSelectionManager } from "./selection-manager.js";
@@ -416,8 +417,13 @@ function resetPlacementClockBaseline(source = data) {
   return persistenceCoordinator.resetPlacementClockBaseline(source);
 }
 
-function queuePersist() {
-  return persistenceCoordinator.queuePersist();
+async function queuePersist() {
+  const result = await persistenceCoordinator.queuePersist();
+  if (!result.ok) {
+    console.warn("[homepage] 排队保存失败", result.err);
+    toast(t(result.err?.startsWith("backup_") ? "error.backupStorage" : "error.saveQuota"), "error");
+  }
+  return result;
 }
 
 function persistData() {
@@ -496,6 +502,12 @@ function setPlacementList(container, list) {
 }
 
 function getCurrentNodes() {
+  const query = elements.topSearch?.value.trim();
+  if (query && activeGroupId !== RECENT_GROUP_ID && !openFolderId) {
+    return Object.values(data.nodes || {}).filter(
+      (node) => !node.deletedAt && !node.purgedAt && matchesSearchQuery(node.title, node.url, query),
+    );
+  }
   return nodeOpsManager.getCurrentNodes();
 }
 
@@ -665,8 +677,13 @@ function createSearchManagerInstance() {
     openUrl,
     render,
     onQueryChanged: () => {
-      if (browserBookmarks?.isActive()) browserBookmarks.renderActive();
-      else gridRenderer?.renderGrid();
+      if (elements.topSearch.value.trim() && openFolderId) {
+        rememberOpenFolder(null);
+        elements.folderOverlay.classList.add("hidden");
+        elements.folderOverlay.setAttribute("inert", "");
+        elements.folderOverlay.setAttribute("aria-hidden", "true");
+      }
+      render();
     },
     onFocus: async () => {
       // 历史分组下聚焦搜索框：顺手刷新一次最近访问
@@ -712,6 +729,7 @@ function createDragManagerInstance() {
     isRecentGroup: (groupId) => groupId === RECENT_GROUP_ID,
     isAllBookmarksGroup,
     getRootFolderIds,
+    isGlobalSearch: () => !!elements.topSearch?.value.trim() && activeGroupId !== RECENT_GROUP_ID,
     qsa,
     qs,
   });
@@ -731,6 +749,8 @@ function createTouchDragManagerInstance() {
     setPlacementList,
     touchPlacementContainer,
     moveNodeInList,
+    pushBackup,
+    isGlobalSearch: () => !!elements.topSearch?.value.trim() && activeGroupId !== RECENT_GROUP_ID,
     moveGroupToIndex,
     getRootFolderIds,
     getGroupTabs: () => elements.groupTabs,
@@ -739,7 +759,41 @@ function createTouchDragManagerInstance() {
     openContextMenu,
     closeContextMenu,
     isRecentGroup: (groupId) => groupId === RECENT_GROUP_ID,
-    canStartTileTouch: () => !selectionMgr?.isBatchModeActive(),
+    canStartTileTouch: () => !selectionMgr?.isBatchModeActive() && activeGroupId !== RECENT_GROUP_ID,
+    resolveExternalDrop: (source, point, x, y) => {
+      const nativeTarget = browserBookmarks?.resolveTouchDrop(source, point, x, y);
+      if (nativeTarget) return nativeTarget;
+      if (source.kind === "home" && point?.closest?.('[data-group-id="grp_all"]')) {
+        return {
+          element: point.closest('[data-group-id="grp_all"]'),
+          perform: () => dragManager.moveNodeToIndex(source.id, getRootGroup(), getRootGroup().nodes.length),
+        };
+      }
+      if (source.kind !== "native") return null;
+      const target = point?.closest?.(
+        "[data-group-id], #grid .tile, #folderGrid .tile, #grid, #folderGrid, .homepage-bookmarks",
+      );
+      if (!target) return null;
+      const id = target.dataset?.groupId || target.dataset?.id;
+      const targetId =
+        data.nodes[id]?.type === "folder" || data.groups.some((group) => group.id === id)
+          ? id
+          : target.id === "folderGrid"
+            ? openFolderId
+            : target.closest(".homepage-bookmarks")
+              ? getRootGroup()?.id
+              : getActiveGroup()?.id;
+      return targetId
+        ? {
+            element: target,
+            perform: () => moveBookmarkAcross({ direction: "to_homepage", id: source.id, targetId }),
+          }
+        : null;
+    },
+    onExternalError: (error) => {
+      console.warn("[bookmarks] 触摸移动失败", error?.message);
+      toast(t("browserBookmarks.moveFailed"), "error");
+    },
   });
 }
 
@@ -844,7 +898,25 @@ function createNodeOpsManagerInstance() {
 }
 
 function openFolder(folderId) {
+  clearBookmarkSearch();
+  browserBookmarks?.deactivate();
   folderMgr.openFolder(folderId);
+}
+
+/** 导航到具体目录时结束全局搜索，避免目录内容继续受旧查询过滤。 */
+function clearBookmarkSearch() {
+  if (!elements.topSearch.value) return;
+  elements.topSearch.value = "";
+  selectionMgr?.clearSelection();
+  document.body.classList.remove("bookmark-search-active");
+  $("homepageSearchTitle")?.classList.add("hidden");
+}
+
+function rememberOpenFolder(id) {
+  openFolderId = id;
+  try {
+    localStorage.setItem("homepage_open_folder", id || "");
+  } catch {}
 }
 
 function closeFolder() {
@@ -859,9 +931,7 @@ function createFolderManagerInstance() {
     getElements: () => elements,
     getData: () => data,
     getOpenFolderId: () => openFolderId,
-    setOpenFolderId: (id) => {
-      openFolderId = id;
-    },
+    setOpenFolderId: rememberOpenFolder,
     getActiveGroup,
     getPlacementList,
     setPlacementList,
@@ -889,8 +959,12 @@ function createSidebarManagerInstance() {
       activeGroupId = groupId;
     },
     closeFolder: () => {
-      openFolderId = null;
+      rememberOpenFolder(null);
+      elements.folderOverlay.classList.add("hidden");
+      elements.folderOverlay.setAttribute("inert", "");
+      elements.folderOverlay.setAttribute("aria-hidden", "true");
     },
+    onNavigate: clearBookmarkSearch,
     persist: () => queuePersist(),
     render,
     t,
@@ -1230,6 +1304,10 @@ async function init() {
   themeMgr.applyTheme();
   sidebarMgr?.applySidebarState();
   closeModal();
+  let rememberedFolder;
+  try {
+    rememberedFolder = localStorage.getItem("homepage_open_folder");
+  } catch {}
   closeFolder();
   // 先渲染 UI，图标走缓存瞬显；背景和图标重试后台异步进行，不阻塞首屏
   render();
@@ -1261,11 +1339,14 @@ async function init() {
     openBookmark: (url, event) => openModeMgr.openCard(url, event),
     iconManager,
     getSettings: () => data.settings,
-    getSearchQuery: () => elements.topSearch?.value || "",
+    getSearchQuery: () => (activeGroupId === RECENT_GROUP_ID ? "" : elements.topSearch?.value || ""),
     getHomepageDrag: () => dragManager.getDragState()?.id || dragManager.getDraggingGroupId(),
+    touchDrag,
+    onNavigate: clearBookmarkSearch,
     moveAcross: (request) => moveBookmarkAcross(request),
     onMoveError: () => toast(t("browserBookmarks.moveFailed"), "error"),
     selectNative: () => {
+      activeGroupId = getRootGroup().id;
       closeFolder();
       selectionMgr.clearSelection();
       for (const button of qsa("#groupTabs .active, #recentTab.active")) button.classList.remove("active");
@@ -1294,6 +1375,8 @@ async function init() {
       },
     });
   void browserBookmarks.start();
+  if (data.nodes[rememberedFolder]?.type === "folder" && !data.nodes[rememberedFolder].deletedAt)
+    folderMgr.openFolder(rememberedFolder);
   if (bookmarkTransfer)
     void bookmarkTransfer.recover().catch((error) => {
       console.warn("[bookmarks] 待完成移动需要重试", error?.message);
@@ -1411,6 +1494,14 @@ function getViewRenderer() {
 }
 
 function render() {
+  const query = elements.topSearch?.value.trim() || "";
+  const searching = !!query && activeGroupId !== RECENT_GROUP_ID;
+  document.body.classList.toggle("bookmark-search-active", searching);
+  const homeLabel = $("homepageSearchTitle");
+  if (homeLabel) {
+    homeLabel.classList.toggle("hidden", !searching);
+    if (searching) homeLabel.textContent = `${t("search.homepage")} · ${getCurrentNodes().length}`;
+  }
   getViewRenderer().render();
   browserBookmarks?.renderActive();
 }

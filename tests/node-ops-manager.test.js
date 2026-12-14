@@ -157,6 +157,17 @@ describe("node-ops-manager delete & undo", () => {
     assert.ok("itm_2" in data.nodes && "itm_3" in data.nodes, "实体恢复");
   });
 
+  it("全删后撤销精确恢复根目录与嵌套文件夹顺序", () => {
+    const { manager, data } = setup();
+    const rootBefore = [...data.groups[0].nodes];
+    const folderBefore = [...data.nodes.fld_a.children];
+    manager.deleteNodes([...rootBefore]);
+    assert.deepEqual(data.groups[0].nodes, []);
+    manager.undoDelete();
+    assert.deepEqual(data.groups[0].nodes, rootBefore);
+    assert.deepEqual(data.nodes.fld_a.children, folderBefore);
+  });
+
   it("restores folder subtree placements (folder + nested item)", () => {
     const { manager, data } = setup();
     manager.deleteNodes(["fld_a"]);
@@ -286,6 +297,21 @@ describe("node-ops-manager container helpers", () => {
 
   it("getActiveGroup falls back to root for unknown ids", () => {
     const { manager } = setup({ activeGroupId: "nope" });
+    assert.equal(manager.getActiveGroup().id, "grp_all");
+  });
+
+  it("展开后的嵌套目录可作为当前目录并在重载时通过合法性检查", () => {
+    const { manager, state, data } = setup({ activeGroupId: "fld_sub" });
+    assert.equal(manager.getActiveGroup().id, "fld_sub");
+    assert.equal(manager.getRootContainerById("fld_sub").id, "fld_sub");
+    assert.deepEqual(
+      manager.getCurrentNodes().map((node) => node.id),
+      ["itm_s1"],
+    );
+    data.nodes.fld_sub.deletedAt = Date.now();
+    assert.equal(manager.getRootContainerById("fld_sub"), null);
+    assert.equal(manager.getActiveGroup().id, "grp_all");
+    state.activeGroupId = "itm_s1";
     assert.equal(manager.getActiveGroup().id, "grp_all");
   });
 

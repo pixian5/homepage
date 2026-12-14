@@ -12,6 +12,7 @@
  * 顶层 const/let 会和其它模块重名。IIFE 保证只暴露一个全局名。
  */
 
+import { collectNodeSubtreeIds, collectPlacementSnapshot } from "./data-utils.js";
 import { findNearestRect, isPointInsideRect, shouldInsertAfter, toPlainRect } from "./drag-geometry.js";
 
 var HomepageDragManager = (() => {
@@ -112,6 +113,43 @@ var HomepageDragManager = (() => {
       return base + (shouldInsertAfter(rects[index], x, y) ? 1 : 0);
     }
 
+    /** 搜索结果可能来自不同目录，排序投放以目标的真实父目录为准。 */
+    function getDropContainer(targetId) {
+      if (targetId && deps.isGlobalSearch?.()) {
+        const data = deps.getData();
+        const place = collectPlacementSnapshot(data)[targetId];
+        return place?.parentKind === "folder"
+          ? data.nodes[place.parentId]
+          : data.groups.find((group) => group.id === place?.parentId);
+      }
+      const { openFolderId } = deps.getState();
+      return openFolderId ? deps.getFolderPlacementContainer(openFolderId) : deps.getActiveGroup();
+    }
+
+    function moveNodeToIndex(id, container, index) {
+      if (!container) return false;
+      const list = deps.getPlacementList(container);
+      const data = deps.getData();
+      if (!data.nodes[id]) return false;
+      if (list.includes(id)) {
+        const next = deps.moveNodeInList(list, id, index);
+        if (next === list) return false;
+        deps.pushBackup();
+        deps.setPlacementList(container, next);
+      } else {
+        if (container.type === "folder" && !deps.canMoveNodeToFolder(data, id, container.id)) return false;
+        deps.pushBackup();
+        deps.removeNodeFromLocation(id);
+        const next = deps.getPlacementList(container).slice();
+        next.splice(Math.max(0, Math.min(index, next.length)), 0, id);
+        deps.setPlacementList(container, next);
+      }
+      deps.touchPlacementContainer(container);
+      deps.queuePersist();
+      deps.render();
+      return true;
+    }
+
     /**
      * 卡片投放的核心分发（三种意图）。
      * @param {string} targetId 投放目标卡片
@@ -120,7 +158,7 @@ var HomepageDragManager = (() => {
      */
     function dropOnTile(targetId, x, y) {
       if (!dragState || dragState.id === targetId) return;
-      const { activeGroupId, openFolderId } = deps.getState();
+      const { activeGroupId } = deps.getState();
       if (deps.isRecentGroup(activeGroupId)) return;
       const data = deps.getData();
       const sourceId = dragState.id;
@@ -128,8 +166,8 @@ var HomepageDragManager = (() => {
       const sourceNode = data.nodes[sourceId];
       if (!targetNode || !sourceNode) return;
 
-      const inFolder = !!openFolderId;
-      const container = inFolder ? deps.getFolderPlacementContainer(openFolderId) : deps.getActiveGroup();
+      const container = getDropContainer(targetId);
+      if (!container) return;
       const grid = getTileElementById(targetId)?.parentElement || null;
       const list = deps.getPlacementList(container);
       const droppedOnIcon = isDropOnIcon(targetId, x, y, grid);
@@ -137,17 +175,12 @@ var HomepageDragManager = (() => {
       if (!droppedOnIcon) {
         // 意图 1：排序插入
         const insertIndex = getInsertIndexFromTarget(list, targetId, x, grid);
-        const next = deps.moveNodeInList(list, sourceId, insertIndex);
-        if (next === list) return;
-        deps.pushBackup();
-        deps.setPlacementList(container, next);
-        deps.touchPlacementContainer(container);
-        deps.queuePersist();
-        deps.render();
+        moveNodeToIndex(sourceId, container, insertIndex);
         return;
       }
 
       if (targetNode.type !== "folder") {
+        if (sourceNode.type === "folder" && collectNodeSubtreeIds(data, sourceId).includes(targetId)) return;
         // 意图 3：卡片拖到卡片图标上 → 创建新文件夹并移入两项
         deps.pushBackup();
         const targetIndex = list.indexOf(targetId);
@@ -172,8 +205,9 @@ var HomepageDragManager = (() => {
       }
 
       // 意图 2：拖到已有文件夹图标上 → 移入该文件夹（canMove 校验 + 全位置移除 + 追加）
-      if (!deps.moveNodeToFolder(data, sourceId, targetId)) return;
+      if (!deps.canMoveNodeToFolder(data, sourceId, targetId)) return;
       deps.pushBackup();
+      if (!deps.moveNodeToFolder(data, sourceId, targetId)) return;
       deps.touchPlacementContainer(targetNode);
       deps.queuePersist();
       deps.render();
@@ -268,20 +302,14 @@ var HomepageDragManager = (() => {
       gridEl.addEventListener("drop", (e) => {
         e.preventDefault();
         if (!dragState) return;
-        if (!enabled()) {
+        // 全局搜索跨越多个目录，空白处没有唯一的父目录和排序索引。
+        if (!enabled() || deps.isGlobalSearch?.()) {
           dragState = null;
           return;
         }
         const container = getContainer();
         const index = getDropIndex(gridEl, e.clientX, e.clientY);
-        const list = deps.getPlacementList(container);
-        const next = deps.moveNodeInList(list, dragState.id, index);
-        if (next !== list) {
-          deps.setPlacementList(container, next);
-          deps.touchPlacementContainer(container);
-          deps.queuePersist();
-          deps.render();
-        }
+        moveNodeToIndex(dragState.id, container, index);
         dragState = null;
       });
     }
@@ -350,10 +378,23 @@ var HomepageDragManager = (() => {
 
     /** 分组拖拽排序：把源分组移动到目标分组之前 */
     function moveGroupBefore(sourceId, targetId) {
-      if (deps.isAllBookmarksGroup(sourceId) || deps.isAllBookmarksGroup(targetId)) return;
-      const targetIndex = deps.getRootFolderIds().indexOf(targetId);
-      if (targetIndex < 0) return;
-      deps.moveGroupToIndex(sourceId, targetIndex);
+      if (sourceId === targetId || deps.isAllBookmarksGroup(sourceId) || deps.isAllBookmarksGroup(targetId)) return;
+      const data = deps.getData();
+      const placements = collectPlacementSnapshot(data);
+      const source = placements[sourceId];
+      const target = placements[targetId];
+      // 分组排序保持同一父目录，防止展开子目录后意外改变目录层级。
+      if (!source || !target || source.parentKind !== target.parentKind || source.parentId !== target.parentId) return;
+      const targetIndex = deps
+        .getRootFolderIds()
+        .filter((id) => id !== sourceId)
+        .indexOf(targetId);
+      if (targetIndex >= 0) {
+        deps.moveGroupToIndex(sourceId, targetIndex);
+        return;
+      }
+      const parent = target.parentKind === "folder" ? data.nodes[target.parentId] : null;
+      if (parent) moveNodeToIndex(sourceId, parent, parent.children.indexOf(targetId));
     }
 
     return {
@@ -370,6 +411,7 @@ var HomepageDragManager = (() => {
       moveDraggedNodeToSidebarFolder,
       moveGroupBefore,
       getDropIndex,
+      moveNodeToIndex,
     };
   }
 

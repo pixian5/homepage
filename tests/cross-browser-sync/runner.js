@@ -18,6 +18,7 @@
     const projection = await import(api.runtime.getURL("js/sync_projection.js"));
     const ids = await import(api.runtime.getURL("js/sync_ids.js"));
     const operations = await import(api.runtime.getURL("js/data-utils.js"));
+    const { createBookmarkTransfer } = await import(api.runtime.getURL("js/bookmark-transfer.js"));
     const check = (value, message) => {
       if (!value) throw new Error(message);
     };
@@ -38,7 +39,7 @@
     });
     const signal = (name) => fetch(config.coordinatorUrl + "/" + name, { method: "POST" });
     const wait = async (name) => {
-      const deadline = Date.now() + 60000;
+      const deadline = Date.now() + 120000;
       while (Date.now() < deadline) {
         if ((await (await fetch(config.coordinatorUrl + "/" + name)).json()).ready) return;
         await new Promise((resolve) => setTimeout(resolve, 40));
@@ -123,6 +124,53 @@
     await engine.pullNow("cross_offline_union");
     check(data.nodes.offline_chrome, "离线编辑未合并");
     checks.push("离线恢复保全编辑");
+    if (role === "chrome") {
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = async (url, options) => {
+        if (String(url).startsWith(config.syncUrl)) throw new TypeError("跨区移动离线");
+        return originalFetch(url, options);
+      };
+      const nativeRoot = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
+      const transfer = createBookmarkTransfer({ api });
+      await transfer.move({ direction: "to_browser", id: "new_chrome", targetId: nativeRoot.id });
+      data = await storage.loadData();
+      check(!(await engine.pushNow("cross_transfer_offline")).ok, "离线移动意外上传");
+      engine.cancelOutboxRetry();
+      const saved = (await api.bookmarks.getChildren(nativeRoot.id)).find(
+        (node) => node.url === "https://example.invalid/new_chrome",
+      );
+      check(saved, "离线跨区移动丢失浏览器目标");
+      const originalSet = api.storage.local.set.bind(api.storage.local);
+      // 在目标已建立之后模拟首页来源写入失败，恢复必须复用已创建编号。
+      const failing = createBookmarkTransfer({ api, saveHomepage: async () => "synthetic_interruption" });
+      let interrupted = false;
+      try {
+        await failing.move({ direction: "to_homepage", id: saved.id, targetId: "folder_a" });
+      } catch {
+        interrupted = true;
+      }
+      check(interrupted, "未模拟到跨区移动中断");
+      await createBookmarkTransfer({ api }).recover();
+      data = await storage.loadData();
+      const recovered = Object.values(data.nodes).filter((node) => node.url === "https://example.invalid/new_chrome");
+      check(recovered.length === 1 && data.nodes.folder_a.children.includes(recovered[0].id), "移动恢复归属或数量异常");
+      check(!(await engine.pushNow("cross_transfer_offline_again")).ok, "恢复后仍离线却上传成功");
+      engine.cancelOutboxRetry();
+      globalThis.fetch = originalFetch;
+      const pending = await api.storage.local.get("homepage_sync_outbox");
+      for (const job of pending.homepage_sync_outbox || []) job.nextRetryAtMs = 0;
+      await originalSet(pending);
+      check((await engine.flushOutbox()).ok, "跨区移动离线补发失败");
+      await signal("transfer_recovered");
+    } else await wait("transfer_recovered");
+    await engine.pullNow("cross_transfer_final");
+    const movedUrls = Object.values(data.nodes).filter((node) => node.url === "https://example.invalid/new_chrome");
+    check(
+      movedUrls.length === 1 && data.nodes.folder_a.children.includes(movedUrls[0].id),
+      "同伴设备移动恢复后重复或归属错误",
+    );
+    check(!data.nodes.new_chrome && data._syncMeta.nodeTombstones?.new_chrome, "旧来源复活或墓碑丢失");
+    checks.push("跨区离线移动中断重建后同步，唯一归属与墓碑保留");
     if (role === "firefox") {
       delete data.settings.syncDeviceSecret;
       delete data.settings.syncDeviceSecretUrl;
@@ -152,6 +200,28 @@
     }
     checks.push("端到端加密口令轮换恢复");
     await barrier("all_done");
+    let backgroundNodeId;
+    if (role === "chrome") {
+      await fetch(config.coordinatorUrl + "/offline/chrome", { method: "POST" });
+      data = await storage.loadData();
+      const current = Object.values(data.nodes).find((node) => node.url === "https://example.invalid/new_chrome");
+      const root = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
+      const transfer = createBookmarkTransfer({ api });
+      await transfer.move({ direction: "to_browser", id: current.id, targetId: root.id });
+      const exported = (await api.bookmarks.getChildren(root.id)).find((node) => node.url === current.url);
+      await transfer.move({ direction: "to_homepage", id: exported.id, targetId: "folder_b" });
+      data = await storage.loadData();
+      backgroundNodeId = Object.values(data.nodes).find((node) => node.url === current.url).id;
+      check(!(await engine.pushNow("cross_background_offline")).ok, "关闭首页前离线推送应失败");
+      checks.push("离线跨区往返保存待办，全部首页关闭后交给后台恢复");
+    } else {
+      await wait("background_verified");
+      check((await engine.pullNow("cross_background_final")).ok, "后台恢复后同伴拉取失败");
+      const final = Object.values(data.nodes).filter((node) => node.url === "https://example.invalid/new_chrome");
+      check(final.length === 1 && data.nodes.folder_b.children.includes(final[0].id), "后台补发后同伴归属错误或重复");
+      check(!data.nodes.new_chrome && data._syncMeta.nodeTombstones?.new_chrome, "后台恢复后旧来源复活");
+      checks.push("全部首页关闭后后台离线补发，同伴拉取保持唯一归属与墓碑");
+    }
     engine.cancelOutboxRetry();
     engine.cancelScheduledPush();
     const popup = await import(api.runtime.getURL("popup.js"));
@@ -179,7 +249,10 @@
         );
       },
     });
-    await fetch(config.reportUrl, { method: "POST", body: JSON.stringify({ browser: role, checks, failure: null }) });
+    await fetch(config.reportUrl, {
+      method: "POST",
+      body: JSON.stringify({ browser: role, checks, backgroundNodeId, failure: null }),
+    });
     const pages = await api.tabs.query({});
     await api.tabs.remove(
       pages.filter((tab) => tab.url?.startsWith(api.runtime.getURL("newtab.html"))).map((tab) => tab.id),

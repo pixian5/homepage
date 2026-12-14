@@ -77,6 +77,8 @@ var HomepageTouchDragManager = (() => {
       startY: 0,
       x: 0,
       y: 0,
+      sourceKind: "home",
+      externalTarget: null,
     };
     const touchMenuState = {
       timer: null,
@@ -88,6 +90,29 @@ var HomepageTouchDragManager = (() => {
       y: 0,
     };
     let suppressClickUntil = 0;
+    let scrollFrame = null;
+
+    /** 长按拖动到列表边缘时连续滚动，手指停住也能到达屏幕之外的目录。 */
+    function scrollAtEdge() {
+      if (!touchDragState.active || !globalThis.requestAnimationFrame) return;
+      const { x, y } = touchDragState;
+      const point = document.elementFromPoint(x, y);
+      const selector = ".sidebar-navigation, .sidebar, .grid, .main";
+      let scroller = point?.closest?.(selector);
+      // 窄窗口的内层导航不滚动，继续查找真正承载横向滚动的侧栏。
+      while (scroller && scroller.scrollHeight <= scroller.clientHeight && scroller.scrollWidth <= scroller.clientWidth)
+        scroller = scroller.parentElement?.closest?.(selector);
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        const step = (value, start, end) => (value < start + 30 ? -12 : value > end - 30 ? 12 : 0);
+        const previousTop = scroller.scrollTop;
+        const previousLeft = scroller.scrollLeft;
+        if (scroller.scrollHeight > scroller.clientHeight) scroller.scrollTop += step(y, rect.top, rect.bottom);
+        if (scroller.scrollWidth > scroller.clientWidth) scroller.scrollLeft += step(x, rect.left, rect.right);
+        if (previousTop !== scroller.scrollTop || previousLeft !== scroller.scrollLeft) updateTarget(x, y);
+      }
+      scrollFrame = requestAnimationFrame(scrollAtEdge);
+    }
 
     function clearTouchDragTimer() {
       if (!touchDragState.timer) return;
@@ -128,6 +153,7 @@ var HomepageTouchDragManager = (() => {
       if (touchDragState.targetGroupBtn) {
         touchDragState.targetGroupBtn.classList.remove("drop-target");
       }
+      touchDragState.externalTarget?.element?.classList.remove("touch-drop-target");
       for (const el of deps.getGroupTabs()?.querySelectorAll?.(".group-tab") || []) {
         el.classList.remove("drop-target");
       }
@@ -135,11 +161,15 @@ var HomepageTouchDragManager = (() => {
     }
 
     function resetTouchDragState() {
+      if (scrollFrame !== null) globalThis.cancelAnimationFrame?.(scrollFrame);
+      scrollFrame = null;
       clearTouchDragTimer();
       clearTouchDragVisual();
       resetTouchMenuState();
       touchDragState.mode = "";
       touchDragState.active = false;
+      touchDragState.sourceKind = "home";
+      touchDragState.externalTarget = null;
       touchDragState.sourceId = "";
       touchDragState.sourceTile = null;
       touchDragState.targetTile = null;
@@ -196,12 +226,30 @@ var HomepageTouchDragManager = (() => {
       );
     }
 
+    /** 浏览器条目与卡片复用同一长按状态机，以免两区同时处理一次触摸。 */
+    function bindNativeTouchEvents(control, node) {
+      control.addEventListener(
+        "touchstart",
+        (event) => {
+          if (event.touches.length !== 1) {
+            if (event.touches.length > 1) resetTouchDragState();
+            return;
+          }
+          if (!control.draggable || node.unmodifiable) return;
+          const touch = event.touches[0];
+          beginLongPress("native", node.id, control, touch.clientX, touch.clientY);
+        },
+        { passive: true },
+      );
+    }
+
     function beginLongPress(mode, sourceId, sourceEl, x, y) {
       resetTouchDragState();
       touchDragState.mode = mode;
-      if (mode === "tile") {
+      if (mode === "tile" || mode === "native") {
         touchDragState.sourceId = sourceId;
         touchDragState.sourceTile = sourceEl;
+        touchDragState.sourceKind = mode === "native" ? "native" : "home";
       } else {
         touchDragState.sourceGroupId = sourceId;
         touchDragState.sourceGroupBtn = sourceEl;
@@ -210,7 +258,7 @@ var HomepageTouchDragManager = (() => {
       touchDragState.startY = y;
       touchDragState.x = x;
       touchDragState.y = y;
-      const pressMs = mode === "tile" ? tileLongPressMs : groupLongPressMs;
+      const pressMs = mode === "tile" || mode === "native" ? tileLongPressMs : groupLongPressMs;
       touchDragState.timer = setTimeout(() => {
         activate();
       }, pressMs);
@@ -220,10 +268,11 @@ var HomepageTouchDragManager = (() => {
       if (!touchDragState.mode) return;
       touchDragState.active = true;
       clearTouchDragTimer();
-      if (touchDragState.mode === "tile") {
+      if (touchDragState.mode === "tile" || touchDragState.mode === "native") {
         if (touchMenuState.active) deps.closeContextMenu();
         resetTouchMenuState();
-        drag.setDragState({ id: touchDragState.sourceId, fromFolder: deps.getState().openFolderId });
+        if (touchDragState.sourceKind === "home")
+          drag.setDragState({ id: touchDragState.sourceId, fromFolder: deps.getState().openFolderId });
         if (touchDragState.sourceTile) {
           touchDragState.sourceTile.classList.add("touch-dragging");
           touchDragState.sourceTile.style.pointerEvents = "none";
@@ -238,6 +287,7 @@ var HomepageTouchDragManager = (() => {
         touchDragState.targetGroupBtn = null;
       }
       document.body.classList.add("touch-dragging");
+      if (globalThis.requestAnimationFrame) scrollFrame = requestAnimationFrame(scrollAtEdge);
     }
 
     /** 拖拽中的源卡片跟随手指（位移 transform，不触发布局） */
@@ -255,6 +305,25 @@ var HomepageTouchDragManager = (() => {
       touchDragState.x = x;
       touchDragState.y = y;
       const pointEl = document.elementFromPoint(x, y) || null;
+      touchDragState.externalTarget?.element?.classList.remove("touch-drop-target");
+      const source = {
+        kind: touchDragState.sourceKind,
+        id: touchDragState.mode === "group" ? touchDragState.sourceGroupId : touchDragState.sourceId,
+      };
+      touchDragState.externalTarget = deps.resolveExternalDrop?.(source, pointEl, x, y) || null;
+      if (touchDragState.externalTarget) {
+        touchDragState.targetTile?.classList.remove("touch-drop-target");
+        touchDragState.targetGroupBtn?.classList.remove("drop-target");
+        touchDragState.targetTile = null;
+        touchDragState.targetGroupBtn = null;
+        touchDragState.externalTarget.element?.classList.add("touch-drop-target");
+        syncSourcePosition(x, y);
+        return;
+      }
+      if (touchDragState.mode === "native") {
+        syncSourcePosition(x, y);
+        return;
+      }
       if (touchDragState.mode === "tile") {
         syncSourcePosition(x, y);
         const hoverTile = pointEl?.closest?.(".tile") || null;
@@ -291,6 +360,20 @@ var HomepageTouchDragManager = (() => {
     /** 松手：按悬停目标分发 drop 意图（侧栏文件夹 / 卡片 / 空白区排序） */
     function finish() {
       if (!touchDragState.active) return false;
+      if (touchDragState.externalTarget) {
+        const perform = touchDragState.externalTarget.perform;
+        suppressClickUntil = Date.now() + clickSuppressMs;
+        resetTouchDragState();
+        Promise.resolve()
+          .then(perform)
+          .catch((error) => deps.onExternalError?.(error));
+        return true;
+      }
+      if (touchDragState.mode === "native") {
+        suppressClickUntil = Date.now() + clickSuppressMs;
+        resetTouchDragState();
+        return false;
+      }
       const state = deps.getState();
       if (touchDragState.mode === "tile") {
         const sourceId = touchDragState.sourceId;
@@ -303,13 +386,14 @@ var HomepageTouchDragManager = (() => {
           drag.moveDraggedNodeToSidebarFolder(sourceId, targetFolderId);
         } else if (targetId && targetId !== sourceId) {
           drag.dropOnTile(targetId, x, y);
-        } else if (!deps.isRecentGroup(state.activeGroupId)) {
+        } else if (!deps.isRecentGroup(state.activeGroupId) && !deps.isGlobalSearch?.()) {
           const inFolder = !!state.openFolderId;
           const container = deps.getContainer();
           const list = deps.getPlacementList(container);
           const grid = deps.getGrid(inFolder);
           const next = deps.moveNodeInList(list, sourceId, drag.getDropIndex(grid, x, y));
           if (next !== list) {
+            deps.pushBackup?.();
             deps.setPlacementList(container, next);
             deps.touchPlacementContainer(container);
             deps.queuePersist();
@@ -414,6 +498,7 @@ var HomepageTouchDragManager = (() => {
     return {
       bindTileTouchEvents,
       bindGroupTouchEvents,
+      bindNativeTouchEvents,
       bindDocumentTouchEvents,
       finish,
       reset: resetTouchDragState,

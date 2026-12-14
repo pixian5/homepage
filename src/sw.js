@@ -11,7 +11,7 @@
  * 扩展环境自带打包资源，Service Worker 无意义且会干扰调试。
  */
 
-const RELEASE_VERSION = "27.7.3";
+const RELEASE_VERSION = "27.7.4";
 const CACHE_VERSION = "homepage-pwa-" + RELEASE_VERSION;
 
 /** 预缓存清单：页面外壳 + 样式 + 前端模块（与 scripts/firefox-modules.json 的 app 链路对应） */
@@ -40,6 +40,7 @@ const PRECACHE_URLS = [
   "js/safari_native_storage.js",
   "js/local-data-merge.js",
   "js/storage.js",
+  "js/backup-store.js",
   "js/runtime-diagnostics.js",
   "js/notification-hub.js",
   "js/icon-candidates.js",

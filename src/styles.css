@@ -401,7 +401,8 @@ body {
   opacity: 0.65;
   transform: scale(0.98);
 }
-.tile.touch-drop-target {
+.tile.touch-drop-target,
+.group-tab.touch-drop-target {
   border-color: rgba(77, 214, 168, 0.7);
   box-shadow: 0 0 0 2px rgba(77, 214, 168, 0.28) inset;
 }
@@ -931,7 +932,40 @@ body {
 }
 .browser-bookmark-list li {
   min-width: 0;
+  position: relative;
 }
+.browser-bookmark-list .nested { padding-left: 14px; }
+.browser-bookmark-list .has-expand > .browser-bookmark-entry { padding-left: 24px; }
+.bookmark-expand {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  max-height: 36px;
+  width: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  z-index: 1;
+}
+.sidebar-entry-row { position: relative; min-width: 0; flex-shrink: 0; }
+.sidebar-entry-row,
+.group-tabs > .group-tab {
+  margin-left: var(--folder-indent, 0px);
+  width: calc(100% - var(--folder-indent, 0px));
+}
+.sidebar-entry-row .has-folder-expand { width: 100%; padding-left: 24px; }
+.sidebar-entry-row .bookmark-expand { height: var(--group-tab-height); max-height: none; }
+.sidebar-collapsed .bookmark-expand { display: none; }
+.sidebar-collapsed .browser-bookmark-list .nested { padding-left: 0; }
+.sidebar-collapsed .sidebar-entry-row,
+.sidebar-collapsed .group-tabs > .group-tab { margin-left: 0; width: 100%; }
+.search-section-title { padding: 6px 10px; color: var(--text); }
+.bookmark-search-active .main { display: flex; flex-direction: column; overflow: auto; }
+.bookmark-search-active #grid { height: auto; flex: none; overflow: visible; }
+.bookmark-search-active .browser-bookmarks-view { height: auto; flex: none; }
+.bookmark-search-active #browserBookmarksGrid { height: auto; flex: none; overflow: visible; }
 .browser-bookmark-entry {
   display: block;
   width: 100%;
@@ -990,7 +1024,7 @@ body {
   min-height: 24px;
   padding-bottom: 16px;
 }
-.browser-bookmarks-active #browserBookmarksGrid .tile {
+#browserBookmarksGrid .tile {
   background: var(--panel-strong);
 }
 .browser-bookmark-status,
@@ -1198,6 +1232,11 @@ body {
     overflow: visible;
     padding: 0;
     align-items: center;
+  }
+  .group-tabs > .group-tab,
+  .sidebar-entry-row {
+    width: auto;
+    margin-left: 0;
   }
   /* 小窗口按同一顺序横向排列，浏览器书签跟在本程序分组及新增入口之后。 */
   .sidebar-navigation,

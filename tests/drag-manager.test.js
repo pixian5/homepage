@@ -159,6 +159,30 @@ function setup({ activeGroupId = "grp_all", openFolderId = null } = {}) {
 }
 
 describe("drag-manager tile events", () => {
+  it("搜索结果跨目录排序按目标真实父目录放置并保留唯一归属", () => {
+    const { manager, data, deps, addTile } = setup();
+    data.groups[0].nodes = ["a", "fld_1"];
+    data.nodes.fld_1.children = ["b"];
+    deps.isGlobalSearch = () => true;
+    addTile(fakeTile("b"));
+    manager.setDragState({ id: "a", fromFolder: null });
+    manager.dropOnTile("b", 90, 90);
+    assert.deepEqual(data.nodes.fld_1.children, ["b", "a"]);
+    assert.equal(data.groups[0].nodes.includes("a"), false);
+  });
+
+  it("搜索中不能把父目录和其后代合并成新目录造成环路", () => {
+    const { manager, data, deps, calls, addTile } = setup();
+    data.groups[0].nodes = ["a", "fld_1"];
+    data.nodes.fld_1.children = ["b"];
+    deps.isGlobalSearch = () => true;
+    addTile(fakeTile("b"));
+    manager.setDragState({ id: "fld_1", fromFolder: null });
+    manager.dropOnTile("b", 20, 20);
+    assert.equal(calls.createdFolders.length, 0);
+    assert.deepEqual(data.nodes.fld_1.children, ["b"]);
+  });
+
   it("从文件夹拖到全部或左侧空白时移动到根目录并保留唯一归属", () => {
     const { manager, data, deps, calls } = setup();
     data.groups[0].nodes = ["b", "fld_1"];
@@ -320,7 +344,9 @@ describe("drag-manager sidebar & group tabs", () => {
   });
 
   it("sidebar drop reorders groups via moveGroupBefore", () => {
-    const { manager, calls } = setup();
+    const { manager, calls, data } = setup();
+    data.nodes.fld_2 = { id: "fld_2", type: "folder", children: [] };
+    data.groups[0].nodes.push("fld_2");
     const btn = fakeEl({});
     manager.bindSidebarFolderEvents(btn, { groupId: "fld_1" });
 
@@ -330,6 +356,45 @@ describe("drag-manager sidebar & group tabs", () => {
     manager.moveGroupBefore("fld_2", "fld_missing");
     assert.equal(calls.groupMoves.length, 1, "目标分组不存在时不得误移到 index 0");
     manager.setDraggingGroupId(null);
+  });
+
+  it("根目录分组向后排序使用移除来源后的目标索引", () => {
+    const { manager, calls, data } = setup();
+    data.nodes.fld_2 = { id: "fld_2", type: "folder", children: [] };
+    data.groups[0].nodes.push("fld_2");
+    manager.moveGroupBefore("fld_1", "fld_2");
+    assert.deepEqual(calls.groupMoves, [{ groupId: "fld_1", index: 0 }]);
+  });
+
+  it("嵌套分组只调整同级顺序，跨父目录及父子投放保持结构", () => {
+    const { manager, calls, data } = setup();
+    data.nodes.fld_2 = { id: "fld_2", type: "folder", children: [] };
+    data.nodes.fld_3 = { id: "fld_3", type: "folder", children: [] };
+    data.nodes.fld_1.children = ["fld_2", "a", "fld_3"];
+    data.groups[0].nodes = ["b", "fld_1"];
+    manager.moveGroupBefore("fld_3", "fld_2");
+    assert.deepEqual(data.nodes.fld_1.children, ["fld_3", "fld_2", "a"]);
+    assert.equal(calls.backups, 1);
+    assert.equal(calls.persists, 1);
+    manager.moveGroupBefore("fld_1", "fld_2");
+    manager.moveGroupBefore("fld_2", "fld_1");
+    assert.deepEqual(data.groups[0].nodes, ["b", "fld_1"]);
+    assert.equal(calls.persists, 1);
+  });
+
+  it("全局搜索中的空白投放保持每个原目录的排序", () => {
+    const { manager, data, calls, grid, deps, addTile } = setup();
+    deps.isGlobalSearch = () => true;
+    data.groups[0].nodes = ["a", "fld_1"];
+    data.nodes.fld_1.children = ["b"];
+    addTile(fakeTile("b"));
+    manager.bindGridDropEvents(grid, { getContainer: () => data.groups[0], enabled: () => true });
+    manager.setDragState({ id: "a" });
+    grid.dispatch("drop", { clientX: 80, clientY: 150 });
+    assert.deepEqual(data.groups[0].nodes, ["a", "fld_1"]);
+    assert.deepEqual(data.nodes.fld_1.children, ["b"]);
+    assert.equal(calls.persists, 0);
+    assert.equal(manager.getDragState(), null);
   });
 
   it("group tabs drop at edges moves the group to head or tail", () => {

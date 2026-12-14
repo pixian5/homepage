@@ -12,6 +12,9 @@ export const APP_SUPPORTED_LANGUAGES = [
 const I18N = {
   "zh-CN": {
     "search.noResults": "没有匹配的书签",
+    "search.homepage": "本程序书签",
+    "error.backupStorage": "历史备份保存失败，请释放浏览器存储空间后重试",
+    "browserBookmarks.expandFolder": "展开或收起目录",
     "settings.sync.tooLarge": "同步内容超过服务器 {size} MB 上限，本机修改已保留，请调整服务器容量后重试",
     "settings.sync.pendingCount": "待上传 {count} 项",
     "settings.sync.nextRetry": "下次重试 {time}",
@@ -376,6 +379,9 @@ const I18N = {
     "settings.sync.health.snapshots": "{count} 份快照",
   },
   "zh-TW": {
+    "search.homepage": "本程式書籤",
+    "error.backupStorage": "歷史備份儲存失敗，請釋放瀏覽器儲存空間後重試",
+    "browserBookmarks.expandFolder": "展開或收合資料夾",
     "search.noResults": "沒有符合的書籤",
     "settings.sync.tooLarge": "同步內容超過伺服器 {size} MB 上限，本機修改已保留，請調整容量後重試",
     "settings.sync.pendingCount": "待上傳 {count} 項",
@@ -670,6 +676,9 @@ const I18N = {
     "settings.sync.health.snapshots": "{count} 份快照",
   },
   en: {
+    "search.homepage": "App bookmarks",
+    "error.backupStorage": "Backup save failed. Free browser storage space and retry.",
+    "browserBookmarks.expandFolder": "Expand or collapse folder",
     "search.noResults": "No matching bookmarks",
     "settings.sync.tooLarge":
       "Sync content exceeds the server limit of {size} MB. Local changes are saved. Adjust server capacity and retry.",

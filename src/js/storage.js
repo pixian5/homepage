@@ -6,6 +6,7 @@
  * @typedef {import('./types.js').IconCacheEntry} IconCacheEntry
  */
 
+import { webBackupStore } from "./backup-store.js";
 import { ensureAllBookmarksGroup, isAllBookmarksGroup, repairHomepageData } from "./data-utils.js";
 import { rebaseHomepageChanges } from "./local-data-merge.js";
 import {
@@ -280,7 +281,13 @@ async function loadHomepageData(options) {
     console.error("loadData: storage unreadable, using in-memory defaults without overwrite");
     return markStorageReadFailure(base);
   }
-  let data = got.value;
+  let data;
+  try {
+    data = await webBackupStore.hydrate(got.value);
+  } catch (error) {
+    console.error("[homepage] 历史备份读取失败，保留磁盘原值", error?.message);
+    return markStorageReadFailure(base);
+  }
   const stableData = await readSafariStableHomepage(api);
   if (shouldRestoreSafariStableHomepage(data, stableData, base)) {
     data = stableData;
@@ -306,7 +313,8 @@ async function loadHomepageData(options) {
   data = repairHomepageData(data, DEFAULT_SETTINGS);
   if (migratedRootModel || migratedSchema) {
     onBeforeInternalWrite?.();
-    await storageSetLocal(local, { [ROOT_KEY]: data });
+    if (webBackupStore.enabled()) await saveDataToArea(data, false);
+    else await storageSetLocal(local, { [ROOT_KEY]: data });
   }
   if (!stableData) await writeSafariStableHomepage(data, api);
   return rememberHomepageRead(data);
@@ -320,6 +328,12 @@ async function loadHomepageData(options) {
  * @returns {Promise<HomepageData | null>}
  */
 export async function loadDataFromArea(useSync = false) {
+  // 网页引用与独立快照一起读取，避免另一页保存后的清理抢在快照读取之前。
+  if (!useSync && webBackupStore.enabled()) return withHomepageDataLock(() => readDataFromArea(false));
+  return readDataFromArea(useSync);
+}
+
+async function readDataFromArea(useSync) {
   const api = getChromeApi();
   const area = storageArea(useSync);
   // 无扩展 API 但有 Web 回退存储（localStorage）时照常读写
@@ -327,7 +341,12 @@ export async function loadDataFromArea(useSync = false) {
   const got = await storageGetLocal(area, ROOT_KEY);
   // 读失败与「无 key」都返回 null，由调用方按「无远端数据」处理，避免用错误默认覆盖
   if (!got?.ok || got.value == null) return null;
-  let data = migrateData(got.value);
+  let data;
+  try {
+    data = migrateData(await webBackupStore.hydrate(got.value));
+  } catch {
+    return null;
+  }
   if (!data || typeof data !== "object") return null;
   data.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   data = repairHomepageData(data, DEFAULT_SETTINGS);
@@ -374,7 +393,13 @@ export async function saveData(data, useSync = false, options = {}) {
       if (!latest.value || typeof latest.value !== "object") return "storage_conflict";
       // 跨浏览器移动在同一写锁内核对来源，避免删除等待期间被其它页面编辑的书签。
       options.validateLatest?.(latest.value);
-      candidate = rebaseHomepageChanges(baseline, snapshot, latest.value);
+      let latestData;
+      try {
+        latestData = await webBackupStore.hydrate(latest.value);
+      } catch {
+        return "backup_read_failed";
+      }
+      candidate = rebaseHomepageChanges(baseline, snapshot, latestData);
       candidate.lastUpdated = Math.max(Number(snapshot.lastUpdated) || 0, Number(latest.value.lastUpdated) || 0);
       const latestTs = Number(latest.value.lastUpdated) || 0;
       if (latestTs !== Number(baseline.lastUpdated || 0)) {
@@ -413,7 +438,16 @@ async function saveDataToArea(data, useSync) {
   const prevLastUpdated = data.lastUpdated;
   const prevSyncEnabled = data.settings?.syncEnabled;
   data.lastUpdated = Math.max(nowTs(), (Number(prevLastUpdated) || 0) + 1);
-  const payload = useSync ? sanitizeForSync(data, ICON_DATA_MAX_LENGTH) : data;
+  let payload = useSync ? sanitizeForSync(data, ICON_DATA_MAX_LENGTH) : data;
+  if (!useSync && webBackupStore.enabled()) {
+    try {
+      payload = await webBackupStore.stage(data);
+    } catch (error) {
+      data.lastUpdated = prevLastUpdated;
+      console.warn("[homepage] 独立备份写入失败，主库未更新", error?.name || error?.message);
+      return `backup_write_failed:${error?.name || "storage"}`;
+    }
+  }
   if (useSync) {
     const size = estimateBytes(payload);
     if (size > SYNC_ITEM_QUOTA_BYTES) {
@@ -423,10 +457,10 @@ async function saveDataToArea(data, useSync) {
   let err = await storageSetLocal(area, { [ROOT_KEY]: payload });
   if (!useSync && err && isQuotaError(err)) {
     // 在副本上逐级裁剪试写：任一级成功再同步回真实数据与 Safari 稳定存储，全失败则内存零污染
-    const candidate = deepClone(data);
+    const candidate = deepClone(payload);
     const stages = [
       {
-        trim: () => trimLocalBackups(candidate),
+        trim: () => !webBackupStore.enabled() && trimLocalBackups(candidate),
         sentinel: "local_trimmed_backups",
         commit: () => {
           data.backups = candidate.backups;
@@ -436,7 +470,7 @@ async function saveDataToArea(data, useSync) {
         trim: () => trimLocalUploadIcons(candidate),
         sentinel: "local_trimmed_icons",
         commit: () => {
-          data.backups = candidate.backups;
+          if (!webBackupStore.enabled()) data.backups = candidate.backups;
           data.nodes = candidate.nodes;
         },
       },
@@ -444,7 +478,7 @@ async function saveDataToArea(data, useSync) {
         trim: () => trimLocalBackground(candidate),
         sentinel: "local_trimmed_background",
         commit: () => {
-          data.backups = candidate.backups;
+          if (!webBackupStore.enabled()) data.backups = candidate.backups;
           data.nodes = candidate.nodes;
           data.settings.backgroundCustom = candidate.settings.backgroundCustom;
           data.settings.backgroundType = candidate.settings.backgroundType;
@@ -470,6 +504,13 @@ async function saveDataToArea(data, useSync) {
     data.lastUpdated = prevLastUpdated;
   } else if (!useSync) {
     await writeSafariStableHomepage(data, api);
+    if (payload.backupRefs) {
+      try {
+        await webBackupStore.prune(payload.backupRefs);
+      } catch (error) {
+        console.warn("[homepage] 已保存，暂留未引用备份待下次整理", error?.message);
+      }
+    }
   }
   return err;
 }
@@ -484,6 +525,7 @@ async function clearDataFromArea(useSync) {
   if (!area) throw new Error("no_storage_area");
   const err = await storageRemoveLocal(area, ROOT_KEY);
   if (err) throw new Error(err);
+  if (!useSync && webBackupStore.enabled()) await webBackupStore.prune([]);
   if (!useSync) await clearSafariStableHomepage(api);
 }
 
@@ -751,7 +793,7 @@ export function createBackupSnapshot(data) {
     }
   }
   return {
-    id: `bak_${nowTs()}`,
+    id: `bak_${nowTs()}_${crypto.randomUUID()}`,
     ts: nowTs(),
     data: snapshotData,
   };

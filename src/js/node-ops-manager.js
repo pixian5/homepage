@@ -2,7 +2,7 @@
  * 节点与分组操作生命周期管理器（从 app.js 拆出，解耦第十二阶段）。
  *
  * 职责：删除（级联收集 + 位置记忆 + 软删除标记 + 撤销队列定时器）、
- * 撤销恢复（原位置逆序回插 + 墓碑清除）、分组删除/重命名/排序、
+ * 撤销恢复（原位置顺序回插 + 墓碑清除）、分组删除/重命名/排序、
  * 容器与子节点定位导航（活动分组、根分组、放置列表、时钟推进）。
  *
  * 用 IIFE 包裹：Firefox 版把所有模块拼成一个经典脚本，
@@ -72,7 +72,12 @@ var HomepageNodeOpsManager = (() => {
       const { activeGroupId } = getState();
       if (activeGroupId === root?.id) return root;
       const folder = getData().nodes[activeGroupId];
-      return folder?.type === "folder" && root?.nodes?.includes(folder.id) ? folder : root;
+      return folder?.type === "folder" &&
+        !folder.deletedAt &&
+        !folder.purgedAt &&
+        collectReachableNodeIds(getData(), root?.nodes || []).has(folder.id)
+        ? folder
+        : root;
     }
 
     function getRootFolderIds() {
@@ -86,7 +91,14 @@ var HomepageNodeOpsManager = (() => {
     }
 
     function getRootContainerById(id) {
-      return getRootContainers().find((container) => container.id === id) || null;
+      if (getRootGroup()?.id === id) return getRootGroup();
+      const node = getData().nodes[id];
+      return node?.type === "folder" &&
+        !node.deletedAt &&
+        !node.purgedAt &&
+        collectReachableNodeIds(getData(), getRootGroup()?.nodes || []).has(id)
+        ? node
+        : null;
     }
 
     function getFolderPlacementContainer(folderId) {
@@ -282,8 +294,8 @@ var HomepageNodeOpsManager = (() => {
         delete data.nodes[id].purgedAt;
         if (data._syncMeta?.nodeTombstones) delete data._syncMeta.nodeTombstones[id];
       }
-      // 再按原位置回插引用（倒序插入以尽量保持相对顺序；跳过已删除容器）
-      const sorted = [...(placements || [])].sort((a, b) => b.index - a.index);
+      // 从较小位置依次回插，空容器与批量全删也能完整恢复原顺序。
+      const sorted = [...(placements || [])].sort((a, b) => a.index - b.index);
       for (const p of sorted) {
         if (p.kind === "group") {
           const group = data.groups.find((g) => g.id === p.groupId && !g.deletedAt && !g.purgedAt);

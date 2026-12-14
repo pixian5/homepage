@@ -343,3 +343,22 @@ test("文件夹为长方形类型，网址为胶囊类型；右侧程序卡片�
     { direction: "to_browser", id: "home_item", targetId: "bar", index: undefined },
   ]);
 });
+
+test("触摸投放按目录中间移入和网址边缘排序，禁止目录移入自身或后代", async () => {
+  const context = setup();
+  await context.controller.start();
+  const point = (id) => ({ closest: () => context.find(id) });
+  const target = context.controller.resolveTouchDrop({ kind: "home", id: "home_item" }, point("nested"), 10, 120);
+  assert.ok(target);
+  await target.perform();
+  assert.deepEqual(context.state.moves[0], {
+    direction: "to_browser",
+    id: "home_item",
+    targetId: "nested",
+    index: undefined,
+  });
+  const before = context.controller.resolveTouchDrop({ kind: "home", id: "home_item" }, point("first"), 10, 102);
+  await before.perform();
+  assert.equal(context.state.moves[1].index, 0);
+  assert.equal(context.controller.resolveTouchDrop({ kind: "native", id: "nested" }, point("nested"), 10, 120), null);
+});

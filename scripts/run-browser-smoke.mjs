@@ -167,11 +167,16 @@ export async function runBrowser(browser, options = {}) {
         "api.runtime.onStartup.addListener(open);",
         'let smokeOwnerTabId = null; api.runtime.onMessage.addListener((message, _sender, reply) => { if (message?.type !== "homepage_smoke_claim") return; if (smokeOwnerTabId === null) smokeOwnerTabId = message.tabId; reply({ claimed: smokeOwnerTabId === message.tabId }); });',
         'let scenarioClaimed = false; api.runtime.onMessage.addListener((message, _sender, reply) => { if (message?.type !== "homepage_test_claim") return; const claimed = !scenarioClaimed; scenarioClaimed = true; reply({ claimed }); });',
+        ...(options.config?.coordinatorUrl
+          ? [
+              `api.tabs.onRemoved.addListener(async () => { const tabs = await api.tabs.query({}); if (!tabs.some(tab => tab.url?.startsWith(api.runtime.getURL("newtab.html")))) await fetch(${JSON.stringify(options.config.coordinatorUrl + "/pages_closed_" + browser)}, { method: "POST" }); });`,
+            ]
+          : []),
       ].join("\n") + "\n",
     );
     const manifestFile = path.join(extension, "manifest.json");
     const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
-    if (!options.runner) {
+    if (!options.runner || options.bookmarks) {
       // 隔离资料预授予书签权限，真实接口回归无需操作系统权限弹窗。
       manifest.permissions.push("bookmarks");
       manifest.optional_permissions = manifest.optional_permissions?.filter((permission) => permission !== "bookmarks");

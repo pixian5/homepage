@@ -110,9 +110,42 @@ var HomepageBookmarkTransfer = (() => {
   } = {}) {
     const call = (method, args) => callExtensionApi(api, api.bookmarks, method, args);
     const area = api?.storage?.local;
-    const readJournal = async () => (await callExtensionApi(api, area, "get", [journalKey]))[journalKey];
-    const writeJournal = (journal) => callExtensionApi(api, area, "set", [{ [journalKey]: journal }]);
-    const clearJournal = () => callExtensionApi(api, area, "remove", [journalKey]);
+    const persisted = new WeakMap();
+    const payloadKey = (journal) => `homepage_bookmark_transfer_payload_${journal.id}`;
+    const progressKey = (journal, id) => `homepage_bookmark_transfer_progress_${journal.id}_${id}`;
+    async function readJournal() {
+      const header = (await callExtensionApi(api, area, "get", [journalKey]))[journalKey];
+      if (header?.schemaVersion !== 3) return header;
+      const payload = (await callExtensionApi(api, area, "get", [payloadKey(header)]))[payloadKey(header)];
+      if (!payload?.source) throw new Error("transfer_payload_missing");
+      const ids = header.direction === "to_browser" ? collectHomeIds(payload.source) : [];
+      const keys = ids.map((id) => progressKey(header, id));
+      const progress = keys.length ? await callExtensionApi(api, area, "get", [keys]) : {};
+      const created = Object.fromEntries(
+        ids.filter((id) => progress[progressKey(header, id)]).map((id) => [id, progress[progressKey(header, id)]]),
+      );
+      const journal = { ...header, ...payload, created };
+      persisted.set(journal, { payload: true, created: new Map(Object.entries(created)) });
+      return journal;
+    }
+    async function writeJournal(journal) {
+      const previous = persisted.get(journal) || { payload: false, created: new Map() };
+      const { source, converted, sourcePlacement, created, ...header } = journal;
+      header.schemaVersion = 3;
+      const values = { [journalKey]: header };
+      if (!previous.payload) values[payloadKey(journal)] = { source, converted, sourcePlacement };
+      for (const [id, targetId] of Object.entries(created)) {
+        if (previous.created.get(id) !== targetId) values[progressKey(journal, id)] = targetId;
+      }
+      await callExtensionApi(api, area, "set", [values]);
+      persisted.set(journal, { payload: true, created: new Map(Object.entries(created)) });
+    }
+    async function clearJournal(journal) {
+      const ids = journal.direction === "to_browser" ? collectHomeIds(journal.source) : [];
+      await callExtensionApi(api, area, "remove", [
+        [journalKey, payloadKey(journal), ...ids.map((id) => progressKey(journal, id))],
+      ]);
+    }
 
     function markerTitle(journal, source) {
       return `【首页移动:${journal.id}:${source.id}】${source.title || ""}`;
@@ -145,8 +178,15 @@ var HomepageBookmarkTransfer = (() => {
     }
 
     async function readNativeChild(source) {
-      const children = await call("getChildren", [source.parentId]);
-      const node = children?.find((child) => child.id === source.id);
+      let node;
+      try {
+        [node] = await call("get", [source.id]);
+      } catch (error) {
+        // get 对已删除编号报错时，再读父目录确认缺失，权限或其它读取失败继续向上传递。
+        const children = await call("getChildren", [source.parentId]);
+        if (children?.some((child) => child.id === source.id)) throw error;
+        return null;
+      }
       if (!node) return null;
       if (!node.url) node.children = await call("getChildren", [node.id]);
       return node;
@@ -384,7 +424,7 @@ var HomepageBookmarkTransfer = (() => {
       } else {
         await verifyNativeTarget(journal, journal.created[journal.source.id]);
       }
-      await clearJournal();
+      await clearJournal(journal);
       logger.info("[bookmarks] 跨分组移动完成", { direction: journal.direction, transferId: journal.id });
       try {
         await onChanged();
@@ -460,7 +500,7 @@ var HomepageBookmarkTransfer = (() => {
         const journal = await readJournal();
         if (!journal) return { ok: true, skipped: true };
         await archiveRecovery(journal, "keep_current_copies");
-        await clearJournal();
+        await clearJournal(journal);
         logger.info("[bookmarks] 用户保留原始书签，清除未完成移动记录", {
           direction: journal.direction,
           transferId: journal.id,
@@ -477,7 +517,8 @@ var HomepageBookmarkTransfer = (() => {
         )
         .map(([, value]) => value);
       records.sort((left, right) => Number(right.archivedAt || 0) - Number(left.archivedAt || 0));
-      if (saved?.[journalKey]) records.unshift(saved[journalKey]);
+      const current = await readJournal();
+      if (current) records.unshift(current);
       const data = { nodes: {}, groups: [{ id: "grp_all", order: -1, nodes: [] }] };
       const seen = new Set();
       for (const record of records) {

@@ -667,6 +667,190 @@
       );
       checks.push("右键删除与撤销落盘");
       if (localSyncWarnings.length) throw new Error(`本机操作误报另一设备：${localSyncWarnings.join("；")}`);
+      {
+        const data = await stored();
+        Object.assign(data.nodes, {
+          smoke_navigation_parent: {
+            id: "smoke_navigation_parent",
+            type: "folder",
+            title: "展开父目录",
+            children: ["smoke_navigation_child"],
+          },
+          smoke_navigation_child: {
+            id: "smoke_navigation_child",
+            type: "folder",
+            title: "双区查找目录",
+            children: ["smoke_navigation_match", "smoke_navigation_other"],
+          },
+          smoke_navigation_match: {
+            id: "smoke_navigation_match",
+            type: "item",
+            title: "双区查找网页",
+            url: "https://navigation.invalid/match",
+            iconType: "color",
+          },
+          smoke_navigation_other: {
+            id: "smoke_navigation_other",
+            type: "item",
+            title: "目录完整内容",
+            url: "https://navigation.invalid/other",
+            iconType: "color",
+          },
+        });
+        data.groups[0].nodes.push("smoke_navigation_parent");
+        Object.assign(data.settings, { lastActiveGroupId: data.groups[0].id, defaultGroupMode: "last" });
+        data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
+        await api.storage.local.set({ [config.storageKey]: data });
+        const nativeRoot = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
+        const nativeParent = await api.bookmarks.create({ parentId: nativeRoot.id, title: "原生展开父目录" });
+        const nativeChild = await api.bookmarks.create({ parentId: nativeParent.id, title: "原生双区查找目录" });
+        const nativeMatch = await api.bookmarks.create({
+          parentId: nativeChild.id,
+          title: "原生双区查找网页",
+          url: "https://navigation.invalid/native",
+        });
+        const frame = document.createElement("iframe");
+        frame.style.cssText = "position:fixed;left:0;top:0;width:1000px;height:720px;z-index:100;";
+        let sequence = 0;
+        const load = async () => {
+          await new Promise((resolve) => {
+            frame.onload = resolve;
+            frame.src = `newtab.html?smoke-drag=navigation-${++sequence}`;
+            if (!frame.isConnected) document.body.appendChild(frame);
+          });
+          await waitFor(() => frame.contentDocument.documentElement.dataset.homepageReady === "true", "导航页面初始化");
+        };
+        const node = (selector) => frame.contentDocument.querySelector(selector);
+        const native = (id) => node(`#browserBookmarksTree [data-bookmark-id="${id}"]`);
+        const search = async (query) => {
+          const input = node("#topSearch");
+          input.value = query;
+          input.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+          await waitFor(
+            () => node("#homepageSearchTitle").textContent.endsWith(query === "双区查找" ? "· 2" : "· 0"),
+            "两区搜索数量更新",
+          );
+        };
+        const touch = async (source, target, cancel = false) => {
+          source.scrollIntoView({ block: "center" });
+          const point = (element) => {
+            const rect = element.getBoundingClientRect();
+            return { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+          };
+          // 通过普通 DOM 事件携带浏览器触摸数据，兼容最低版本火狐缺少 Touch 构造器。
+          const dispatch = (element, type, coordinates) => {
+            const event = new frame.contentWindow.Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperties(event, {
+              touches: { value: type === "touchend" || type === "touchcancel" ? [] : [coordinates] },
+              changedTouches: { value: [coordinates] },
+            });
+            element.dispatchEvent(event);
+          };
+          dispatch(source, "touchstart", point(source));
+          await waitFor(() => source.classList.contains("touch-dragging"), "真实长按激活触摸移动");
+          target.scrollIntoView({ block: "center" });
+          dispatch(frame.contentDocument, "touchmove", point(target));
+          await waitFor(() => target.classList.contains("touch-drop-target"), "触摸跨区目标高亮");
+          dispatch(frame.contentDocument, cancel ? "touchcancel" : "touchend", point(target));
+        };
+        try {
+          localStorage.setItem("homepage_open_folder", "");
+          localStorage.setItem("homepage_browser_view", "{}");
+          await load();
+          const parentTab = node('[data-group-id="smoke_navigation_parent"]');
+          parentTab.parentElement.querySelector(".bookmark-expand").click();
+          await waitFor(() => node('[data-group-id="smoke_navigation_child"]'), "本程序展开嵌套目录");
+          node('[data-group-id="smoke_navigation_child"]').click();
+          await waitFor(() => node('#grid [data-id="smoke_navigation_match"]'), "嵌套目录显示自身内容");
+          await load();
+          await waitFor(
+            () => node('[data-group-id="smoke_navigation_child"]') && node('#grid [data-id="smoke_navigation_match"]'),
+            "本程序展开状态和所选嵌套目录重开恢复",
+          );
+          checks.push("本程序嵌套目录展开、正确导航及重开位置恢复");
+          await waitFor(() => native(nativeParent.id), "原生目录加载");
+          native(nativeParent.id).parentElement.querySelector(".bookmark-expand").click();
+          await waitFor(() => native(nativeChild.id), "原生嵌套展开");
+          native(nativeChild.id).click();
+          await load();
+          await waitFor(
+            () => native(nativeChild.id) && node(`#browserBookmarksGrid [data-id="${nativeMatch.id}"]`),
+            "浏览器展开状态和选中目录重开恢复",
+          );
+          checks.push("浏览器展开状态及所选目录重开恢复");
+          await search("双区查找");
+          await waitFor(
+            () => node("#grid").children.length === 2 && node("#browserBookmarksGrid").children.length === 2,
+            "全局搜索同时命中两区嵌套内容",
+          );
+          if (frame.contentWindow.getComputedStyle(node("#btnBatchDelete")).display === "none")
+            throw new Error("浏览器目录开始搜索后本程序批量操作仍被隐藏");
+          node('#grid [data-id="smoke_navigation_child"]').click();
+          await waitFor(
+            () => !node("#topSearch").value && node("#folderGrid").children.length === 2,
+            "搜索结果打开目录显示完整内容",
+          );
+          await load();
+          await waitFor(
+            () => !node("#folderOverlay").classList.contains("hidden") && node("#folderGrid").children.length === 2,
+            "程序覆盖层目录重开恢复",
+          );
+          // 搜索位于全屏文件夹覆盖层之后，先通过正常返回入口离开覆盖层。
+          node("#btnCloseFolder").click();
+          node("#btnCloseFolder").click();
+          await search("双区查找");
+          node(`#browserBookmarksGrid [data-id="${nativeChild.id}"]`).click();
+          await waitFor(
+            () => !node("#topSearch").value && node(`#browserBookmarksGrid [data-id="${nativeMatch.id}"]`),
+            "原生搜索结果打开目录结束搜索",
+          );
+          await search("没有任何匹配的测试查询");
+          await waitFor(
+            () =>
+              node("#browserBookmarksTitle").textContent.endsWith("· 0") &&
+              !node("#browserBookmarksGrid").children.length,
+            "搜索无结果数量一致",
+          );
+          node("#topSearch").dispatchEvent(
+            new frame.contentWindow.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+          checks.push("两区标题网址全局搜索、目录导航、无结果及清空恢复");
+          node('#groupTabs [data-group-id="smoke_navigation_child"]').click();
+          await waitFor(() => node('#grid [data-id="smoke_navigation_match"]'), "触摸来源准备");
+          await touch(node('#grid [data-id="smoke_navigation_match"]'), native(nativeChild.id), true);
+          if (!(await stored()).nodes.smoke_navigation_match) throw new Error("取消触摸仍移动了来源");
+          checks.push("跨区触摸取消保留来源并清除高亮");
+          await touch(node('#grid [data-id="smoke_navigation_match"]'), native(nativeChild.id));
+          await waitFor(async () => !(await stored()).nodes.smoke_navigation_match, "程序触摸移入浏览器");
+          const moved = (await api.bookmarks.getChildren(nativeChild.id)).find(
+            (entry) => entry.url === "https://navigation.invalid/match",
+          );
+          if (!moved) throw new Error("触摸跨区移动缺少浏览器目标");
+          // 等待拖拽后的点击抑制窗口结束，再打开浏览器目录。
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          native(nativeChild.id).click();
+          await waitFor(() => node(`#browserBookmarksGrid [data-id="${moved.id}"]`), "浏览器触摸来源准备");
+          await touch(
+            node(`#browserBookmarksGrid [data-id="${moved.id}"]`),
+            node('[data-group-id="smoke_navigation_child"]'),
+          );
+          await waitFor(async () => {
+            const saved = await stored();
+            return saved.nodes.smoke_navigation_child.children.some(
+              (id) => saved.nodes[id]?.url === "https://navigation.invalid/match",
+            );
+          }, "浏览器触摸移回程序嵌套目录");
+          checks.push("两区真实长按事件双向移动与目标高亮");
+          const navigation = node(".sidebar-navigation");
+          if (navigation.scrollWidth > navigation.clientWidth + 1) throw new Error("展开后侧栏出现横向裁切");
+          checks.push("两区展开后侧栏右侧边界完整");
+        } finally {
+          frame.remove();
+          await api.bookmarks.removeTree(nativeParent.id);
+          localStorage.setItem("homepage_open_folder", "");
+          localStorage.setItem("homepage_browser_view", "{}");
+        }
+      }
       if (errors.length) throw new Error(errors.join("；"));
       if (config.pageUrl && api?.tabs?.create && api?.scripting?.executeScript) {
         const popupMod = await import(api.runtime.getURL("popup.js"));

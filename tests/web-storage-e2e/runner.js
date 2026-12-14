@@ -1,7 +1,7 @@
 import { canMoveNodeToFolder, createItemNode, markNodeDeleted, moveNodeToFolder } from "/src/js/data-utils.js";
 import { createDragManager } from "/src/js/drag-manager.js";
 import { createGridRenderer } from "/src/js/grid-renderer.js";
-import { defaultData, isStorageReadFailure, loadData, saveData } from "/src/js/storage.js";
+import { createBackupSnapshot, defaultData, isStorageReadFailure, loadData, saveData } from "/src/js/storage.js";
 import { cancelOutboxRetry, initSyncEngine, pullNow, pushNow } from "/src/js/sync_engine.js";
 import { collectPlacementSnapshot, stampChangedPlacementClock, toSyncDocument } from "/src/js/sync_projection.js";
 
@@ -449,6 +449,7 @@ if (role) {
           if (event.data.error) reject(new Error(event.data.error));
           else {
             appMeasurements.push(event.data.report);
+            check(event.data.report.reopenedAndRestored, "未通过重开和实际恢复验收");
             resolve();
           }
         };
@@ -516,6 +517,26 @@ if (role) {
       await configurePwa({ offline: false });
     }
     const data = await loadData();
+    const beforeBackupFailure = localStorage.getItem("homepage_data");
+    const beforeBackupTimestamp = data.lastUpdated;
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (names, mode, ...args) {
+      if (mode === "readwrite") throw new DOMException("模拟独立备份配额耗尽", "QuotaExceededError");
+      return originalTransaction.call(this, names, mode, ...args);
+    };
+    let backupFailure;
+    try {
+      data.backups.unshift(createBackupSnapshot(data));
+      backupFailure = await saveData(data);
+    } finally {
+      IDBDatabase.prototype.transaction = originalTransaction;
+    }
+    check(
+      backupFailure?.startsWith("backup_write_failed") &&
+        data.lastUpdated === beforeBackupTimestamp &&
+        localStorage.getItem("homepage_data") === beforeBackupFailure,
+      "独立备份配额失败未回滚主库",
+    );
     const before = localStorage.getItem("homepage_data");
     const beforeTs = data.lastUpdated;
     const setter = Storage.prototype.setItem;
@@ -557,6 +578,8 @@ if (role) {
           "真实离线缓存升级中断与安全切换及离线重开",
           "五种容器宽度三种密度三种列数右侧边界验收",
           "完整大库首屏搜索滚动批量删除撤销与三十份备份",
+          "千条与万条独立备份重开和实际恢复目录顺序",
+          "独立备份容量不足时主库回滚",
           "配额失败回滚",
           "损坏数据不覆盖",
         ],

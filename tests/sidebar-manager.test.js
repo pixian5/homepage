@@ -24,6 +24,7 @@ function fakeEl(tag = "div") {
     textContent: "",
     children: [],
     draggable: false,
+    style: { setProperty() {} },
     listeners,
     /** className 字符串赋值与 classList 集合同步（模块两种方式都用） */
     set className(value) {
@@ -119,6 +120,7 @@ function setup({ activeGroupId = "grp_all", sidebarCollapsed = false } = {}) {
     qsa: (sel, root) => (sel === ".group-tab" ? root.children.filter((child) => child.classes.has("group-tab")) : []),
     getDocumentBody: () => body,
     createButton: () => fakeEl("button"),
+    createDiv: () => fakeEl("div"),
   });
   return { manager, data, state, elements, body, calls, setSuppressed: (v) => (clickSuppressed = v) };
 }
@@ -156,6 +158,27 @@ describe("sidebar-manager state machine", () => {
 });
 
 describe("sidebar-manager renderGroups", () => {
+  it("有子目录时使用独立展开按钮，展开后子目录绑定相同导航和投放入口", () => {
+    const { manager, elements, data, calls, state } = setup();
+    data.nodes.fld_sub = { id: "fld_sub", type: "folder", title: "子目录", children: [] };
+    data.nodes.fld_a.children.push("fld_sub");
+    manager.renderGroups();
+    const row = elements.groupTabs.children[1];
+    assert.equal(row.className, "sidebar-entry-row");
+    assert.equal(row.children[0].attrs["aria-expanded"], "false");
+    row.children[0].dispatch("click");
+    const child = elements.groupTabs.children.find((entry) => entry.dataset.groupId === "fld_sub");
+    assert.ok(child);
+    assert.ok(calls.sidebarBinds.some((entry) => entry.groupId === "fld_sub"));
+    child.dispatch("click");
+    assert.equal(state.activeGroupId, "fld_sub");
+    elements.groupTabs.children[1].children[0].dispatch("click");
+    assert.equal(
+      elements.groupTabs.children.some((entry) => entry.dataset.groupId === "fld_sub"),
+      false,
+    );
+  });
+
   it("renders the fixed root plus root folders with active highlight and order hints", () => {
     const { manager, elements, calls } = setup({ activeGroupId: "fld_a" });
     manager.renderGroups();

@@ -74,9 +74,15 @@ function fakeDragManager() {
   };
 }
 
-function setup({ activeGroupId = "grp_all", openFolderId = null } = {}) {
+function setup({
+  activeGroupId = "grp_all",
+  openFolderId = null,
+  resolveExternalDrop,
+  onExternalError,
+  globalSearch = false,
+} = {}) {
   const drag = fakeDragManager();
-  const calls = { persists: 0, renders: 0, menus: [], contextCloses: 0, groupIndexMoves: [] };
+  const calls = { persists: 0, renders: 0, backups: 0, menus: [], contextCloses: 0, groupIndexMoves: [] };
   const grid = { id: "grid", tiles: [{ dataset: { id: "a" } }, { dataset: { id: "b" } }] };
   const groupTabs = fakeEl({});
   const data = {
@@ -112,11 +118,15 @@ function setup({ activeGroupId = "grp_all", openFolderId = null } = {}) {
       calls.contextCloses += 1;
     },
     isRecentGroup: (groupId) => groupId === "__recent__",
+    isGlobalSearch: () => globalSearch,
+    pushBackup: () => calls.backups++,
     canStartTileTouch: () => true,
     tileContextMenuMs: 15,
     tileLongPressMs: 35,
     groupLongPressMs: 15,
     clickSuppressMs: 100,
+    resolveExternalDrop,
+    onExternalError,
   });
   return { manager, drag, calls, grid, groupTabs, data };
 }
@@ -216,6 +226,21 @@ describe("touch-drag-manager long press", () => {
     assert.equal(drag.calls.setDragState.length, 0);
     assert.equal(calls.menus.length, 0);
   });
+
+  it("浏览器条目多指触摸取消待激活拖动，系统目录不能开始拖动", async () => {
+    const { manager } = setup();
+    const native = fakeEl();
+    native.draggable = true;
+    manager.bindNativeTouchEvents(native, { id: "native" });
+    native.dispatch("touchstart", touchAt(10, 10));
+    native.dispatch("touchstart", { touches: [{}, {}] });
+    await waitLongPress();
+    assert.equal(manager.isActive, false);
+    native.draggable = false;
+    native.dispatch("touchstart", touchAt(10, 10));
+    await waitLongPress();
+    assert.equal(manager.isActive, false);
+  });
 });
 
 describe("touch-drag-manager move & drop intents", () => {
@@ -246,6 +271,65 @@ describe("touch-drag-manager move & drop intents", () => {
     const touch = { clientX: x, clientY: y };
     return { touches: Array.from({ length: list }, () => touch), changedTouches: [touch] };
   }
+
+  it("原生触摸投放只执行外部目标一次，复位后不触发主页排序", async () => {
+    const target = fakeEl();
+    let performed = 0;
+    const { manager, calls, drag } = setup({
+      resolveExternalDrop: (source, point) => {
+        assert.equal(source.kind, "native");
+        return point ? { element: target, perform: () => performed++ } : null;
+      },
+    });
+    const source = fakeEl();
+    source.draggable = true;
+    manager.bindDocumentTouchEvents();
+    manager.bindNativeTouchEvents(source, { id: "native" });
+    source.dispatch("touchstart", touchAt(10, 10));
+    await waitLongPress();
+    hoverEl = target;
+    fire("touchmove", touchAt(40, 40));
+    assert.ok(target.classes.has("touch-drop-target"));
+    fire("touchend", touchAt(40, 40));
+    await Promise.resolve();
+    assert.equal(performed, 1);
+    assert.equal(calls.persists, 0);
+    assert.equal(drag.calls.setDragState.length, 0);
+    assert.equal(manager.isActive, false);
+    assert.ok(!target.classes.has("touch-drop-target"));
+    assert.ok(manager.isClickSuppressed());
+  });
+
+  it("外部目标离开或触摸取消时不会错误执行旧目标", async () => {
+    let performed = 0;
+    const target = fakeEl();
+    const { manager } = setup({
+      resolveExternalDrop: (_source, point) => (point ? { element: target, perform: () => performed++ } : null),
+    });
+    const source = fakeEl();
+    source.draggable = true;
+    manager.bindDocumentTouchEvents();
+    manager.bindNativeTouchEvents(source, { id: "native" });
+    source.dispatch("touchstart", touchAt(10, 10));
+    await waitLongPress();
+    hoverEl = target;
+    fire("touchmove", touchAt(40, 40));
+    hoverEl = null;
+    fire("touchmove", touchAt(60, 60));
+    fire("touchend", touchAt(60, 60));
+    await Promise.resolve();
+    assert.equal(performed, 0);
+    assert.ok(!target.classes.has("touch-drop-target"));
+    source.dispatch("touchstart", touchAt(10, 10));
+    await waitLongPress();
+    hoverEl = target;
+    fire("touchmove", touchAt(40, 40));
+    fire("touchcancel", touchAt(40, 40));
+    await Promise.resolve();
+    assert.equal(performed, 0);
+    assert.equal(manager.isActive, false);
+    assert.ok(!target.classes.has("touch-drop-target"));
+  });
 
   it("picks up the hovered tile via elementFromPoint and highlights it", async () => {
     const { manager } = setup();
@@ -310,6 +394,74 @@ describe("touch-drag-manager move & drop intents", () => {
     fire("touchend", touchAt(100, 100));
     assert.equal(calls.persists, 1, "空白区排序触发持久化");
     assert.equal(calls.renders, 1);
+    assert.equal(calls.backups, 1);
+  });
+
+  it("搜索时触摸松手落在空白处保持原目录排序", async () => {
+    const { manager, calls, data } = setup({ globalSearch: true });
+    const tile = fakeEl({ dataset: { id: "a" } });
+    manager.bindDocumentTouchEvents();
+    manager.bindTileTouchEvents(tile, data_node("a"));
+    tile.dispatch("touchstart", touchAt(10, 10));
+    await waitLongPress();
+    fire("touchmove", touchAt(100, 100));
+    fire("touchend", touchAt(100, 100));
+    assert.deepEqual(data.groups[0].nodes, ["a", "b"]);
+    assert.equal(calls.persists, 0);
+    assert.equal(manager.isActive, false);
+  });
+
+  it("窄窗口沿外层侧栏连续滚动，取消及多指触摸均清理动画帧", async () => {
+    const frames = new Map();
+    let sequence = 0;
+    globalThis.requestAnimationFrame = (callback) => {
+      frames.set(++sequence, callback);
+      return sequence;
+    };
+    globalThis.cancelAnimationFrame = (id) => frames.delete(id);
+    const { manager } = setup();
+    const source = fakeEl();
+    source.draggable = true;
+    const target = fakeEl();
+    const scroller = {
+      scrollTop: 0,
+      scrollLeft: 0,
+      scrollHeight: 100,
+      clientHeight: 100,
+      scrollWidth: 1000,
+      clientWidth: 200,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 100 }),
+    };
+    const navigation = {
+      scrollHeight: 100,
+      clientHeight: 100,
+      scrollWidth: 1000,
+      clientWidth: 1000,
+      parentElement: { closest: () => scroller },
+    };
+    hoverEl = { closest: () => navigation };
+    try {
+      manager.bindDocumentTouchEvents();
+      manager.bindNativeTouchEvents(source, { id: "native" });
+      for (const cancel of ["touchcancel", "touchmove"]) {
+        source.dispatch("touchstart", touchAt(190, 50));
+        await waitLongPress();
+        fire("touchmove", touchAt(190, 50));
+        const [id, callback] = frames.entries().next().value;
+        frames.delete(id);
+        callback();
+        assert.ok(scroller.scrollLeft > 0);
+        assert.equal(frames.size, 1);
+        fire(cancel, touchAt(190, 50, 2));
+        assert.equal(frames.size, 0);
+        assert.equal(manager.isActive, false);
+        assert.ok(!target.classes.has("touch-drop-target"));
+      }
+    } finally {
+      manager.reset();
+      delete globalThis.requestAnimationFrame;
+      delete globalThis.cancelAnimationFrame;
+    }
   });
 
   it("group drag touchend over another group reorders via moveGroupBefore", async () => {

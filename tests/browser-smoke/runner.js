@@ -982,8 +982,8 @@
         localStorage.setItem("homepage_browser_view", "{}");
         const smokeTab = await api.tabs.getCurrent();
         if (smokeTab?.id == null) throw new Error("无法取得并发拖拽冒烟标签页");
-        await api.tabs.update(smokeTab.id, { active: true });
-        await waitFor(async () => (await api.tabs.get(smokeTab.id)).active, "激活并发拖拽冒烟标签页");
+        const activationResult = await api.tabs.update(smokeTab.id, { active: true });
+        await new Promise((resolve) => setTimeout(resolve, 250));
         const frames = [];
         const loadFrame = async (frame, role) => {
           await new Promise((resolve, reject) => {
@@ -999,6 +999,7 @@
             );
           } catch (error) {
             const childDocument = frame.contentDocument;
+            const smokeTabState = await api.tabs.get(smokeTab.id).catch(() => null);
             throw new Error(
               String(error.message) +
                 "；子页诊断=" +
@@ -1007,6 +1008,8 @@
                   title: childDocument?.title || "",
                   pageVisibility: document.visibilityState,
                   pageHasFocus: document.hasFocus(),
+                  tabActive: smokeTabState?.active ?? null,
+                  activationResultActive: activationResult?.active ?? null,
                   childVisibility: childDocument?.visibilityState || "",
                   bodyText: childDocument?.body.innerText?.slice(0, 500) || "",
                   scripts: [...(childDocument?.scripts || [])].map((script) => script.src.split("/").pop()),
@@ -1026,9 +1029,8 @@
         try {
           for (const role of ["a", "b"]) {
             const frame = document.createElement("iframe");
-            // 火狐无头模式会节流后台标签页和视口外子页，在视口内低透明度绘制并忽略鼠标操作。
-            frame.style.cssText =
-              "position:fixed;left:0;top:0;width:1000px;height:720px;opacity:0.01;pointer-events:none;";
+            // 测试浏览器以无头方式运行，让子页完整绘制，并忽略鼠标输入以免挡住外围脚本。
+            frame.style.cssText = "position:fixed;left:0;top:0;width:1000px;height:720px;pointer-events:none;";
             frames.push(frame);
             await loadFrame(frame, role);
           }

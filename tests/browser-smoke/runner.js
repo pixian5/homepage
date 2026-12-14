@@ -980,6 +980,10 @@
         const rootGroupId = (await stored()).groups[0].id;
         localStorage.setItem("homepage_open_folder", "");
         localStorage.setItem("homepage_browser_view", "{}");
+        const smokeTab = await api.tabs.getCurrent();
+        if (smokeTab?.id == null) throw new Error("无法取得并发拖拽冒烟标签页");
+        await api.tabs.update(smokeTab.id, { active: true });
+        await waitFor(() => document.visibilityState === "visible", "激活并发拖拽冒烟标签页");
         const frames = [];
         const loadFrame = async (frame, role) => {
           await new Promise((resolve, reject) => {
@@ -1001,6 +1005,9 @@
                 JSON.stringify({
                   ready: childDocument?.documentElement.dataset.homepageReady || "",
                   title: childDocument?.title || "",
+                  pageVisibility: document.visibilityState,
+                  pageHasFocus: document.hasFocus(),
+                  childVisibility: childDocument?.visibilityState || "",
                   bodyText: childDocument?.body.innerText?.slice(0, 500) || "",
                   scripts: [...(childDocument?.scripts || [])].map((script) => script.src.split("/").pop()),
                   loadedScripts: (frame.contentWindow.performance?.getEntriesByType("resource") || [])
@@ -1019,9 +1026,9 @@
         try {
           for (const role of ["a", "b"]) {
             const frame = document.createElement("iframe");
-            // 火狐无头模式会节流视口外 iframe 的脚本，在视口内透明绘制并忽略鼠标操作。
+            // 火狐无头模式会节流后台标签页和视口外子页，在视口内低透明度绘制并忽略鼠标操作。
             frame.style.cssText =
-              "position:fixed;left:0;top:0;width:1000px;height:720px;opacity:0;pointer-events:none;";
+              "position:fixed;left:0;top:0;width:1000px;height:720px;opacity:0.01;pointer-events:none;";
             frames.push(frame);
             await loadFrame(frame, role);
           }

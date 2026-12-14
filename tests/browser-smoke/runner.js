@@ -988,10 +988,28 @@
             frame.src = `newtab.html?smoke-drag=${role}`;
             if (!frame.isConnected) document.body.appendChild(frame);
           });
-          await waitFor(
-            () => frame.contentDocument?.documentElement.dataset.homepageReady === "true",
-            "拖拽子页面初始化",
-          );
+          try {
+            await waitFor(
+              () => frame.contentDocument?.documentElement.dataset.homepageReady === "true",
+              "拖拽子页面初始化",
+            );
+          } catch (error) {
+            const childDocument = frame.contentDocument;
+            throw new Error(
+              String(error.message) +
+                "；子页诊断=" +
+                JSON.stringify({
+                  ready: childDocument?.documentElement.dataset.homepageReady || "",
+                  title: childDocument?.title || "",
+                  bodyText: childDocument?.body.innerText?.slice(0, 500) || "",
+                  scripts: [...(childDocument?.scripts || [])].map((script) => script.src.split("/").pop()),
+                  loadedScripts: (frame.contentWindow.performance?.getEntriesByType("resource") || [])
+                    .map((entry) => entry.name.split("/").pop())
+                    .filter((name) => /app|storage|bookmark/.test(name))
+                    .slice(-12),
+                }),
+            );
+          }
           const rootTab = [...frame.contentDocument.querySelectorAll("#groupTabs [data-group-id]")].find(
             (tab) => tab.dataset.groupId === rootGroupId,
           );
@@ -1001,7 +1019,9 @@
         try {
           for (const role of ["a", "b"]) {
             const frame = document.createElement("iframe");
-            frame.style.cssText = "position:fixed;left:-9999px;width:1000px;height:720px;";
+            // 火狐无头模式会节流视口外 iframe 的脚本，在视口内透明绘制并忽略鼠标操作。
+            frame.style.cssText =
+              "position:fixed;left:0;top:0;width:1000px;height:720px;opacity:0;pointer-events:none;";
             frames.push(frame);
             await loadFrame(frame, role);
           }

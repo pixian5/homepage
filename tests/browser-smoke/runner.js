@@ -978,6 +978,8 @@
       }
       {
         const rootGroupId = (await stored()).groups[0].id;
+        localStorage.setItem("homepage_open_folder", "");
+        localStorage.setItem("homepage_browser_view", "{}");
         const frames = [];
         const loadFrame = async (frame, role) => {
           await new Promise((resolve, reject) => {
@@ -990,7 +992,6 @@
             () => frame.contentDocument?.documentElement.dataset.homepageReady === "true",
             "拖拽子页面初始化",
           );
-          // 导航验收会记住嵌套目录，各并发子页面通过正常入口返回同一个根目录。
           const rootTab = [...frame.contentDocument.querySelectorAll("#groupTabs [data-group-id]")].find(
             (tab) => tab.dataset.groupId === rootGroupId,
           );
@@ -1004,6 +1005,18 @@
             frames.push(frame);
             await loadFrame(frame, role);
           }
+          // 等两页启动期的设置保存完成，再写入共同基线，避免旧页面状态覆盖拖动布局。
+          let previousStorage = JSON.stringify(await stored());
+          let stableReads = 0;
+          await waitFor(async () => {
+            const currentStorage = JSON.stringify(await stored());
+            if (currentStorage === previousStorage) stableReads++;
+            else {
+              previousStorage = currentStorage;
+              stableReads = 0;
+            }
+            return stableReads >= 4;
+          }, "并发拖动页面启动写入完成");
           // 先让两页完成启动和根目录选择，再写入同一份初始数据，避免启动期间的保存覆盖测试布局。
           const data = await stored();
           const root = data.groups.find((group) => group.id === rootGroupId);

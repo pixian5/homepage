@@ -992,6 +992,10 @@
         data.groups[0].nodes.push("smoke_drag_item", "smoke_drag_a", "smoke_drag_b");
         data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
         await api.storage.local.set({ [config.storageKey]: data });
+        await waitFor(async () => {
+          const saved = await stored();
+          return ["smoke_drag_item", "smoke_drag_a", "smoke_drag_b"].every((id) => saved.nodes[id]);
+        }, "并发拖动测试数据落盘");
         const frames = [];
         const loadFrame = async (frame, role) => {
           await new Promise((resolve, reject) => {
@@ -1010,13 +1014,36 @@
           );
           if (!rootTab) throw new Error("拖拽子页面缺少本程序根分组");
           rootTab.click();
-          await waitFor(
-            () =>
-              frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_item"]') &&
-              frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_a"]') &&
-              frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_b"]'),
-            "拖拽子页面根目录卡片渲染",
-          );
+          try {
+            await waitFor(
+              () =>
+                frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_item"]') &&
+                frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_a"]') &&
+                frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_b"]'),
+              "拖拽子页面根目录卡片渲染",
+            );
+          } catch (error) {
+            const saved = await stored();
+            const activeTab = frame.contentDocument.querySelector("#groupTabs .active")?.dataset.groupId || "";
+            const visibleIds = [...frame.contentDocument.querySelectorAll("#grid .tile")].map(
+              (tile) => tile.dataset.id,
+            );
+            throw new Error(
+              String(error.message) +
+                "；诊断=" +
+                JSON.stringify({
+                  activeTab,
+                  targetGroup: data.groups[0].id,
+                  targetGroupNodes: saved.groups.find((group) => group.id === data.groups[0].id)?.nodes || [],
+                  expectedNodes: ["smoke_drag_item", "smoke_drag_a", "smoke_drag_b"].map((id) => !!saved.nodes[id]),
+                  visibleIds,
+                  gridClass: frame.contentDocument.getElementById("grid").className,
+                  homepageClass: frame.contentDocument.querySelector(".homepage-grid")?.className || "",
+                  browserView: frame.contentWindow.localStorage.getItem("homepage_browser_view"),
+                  browserViewClass: frame.contentDocument.getElementById("browserBookmarksView")?.className || "",
+                }),
+            );
+          }
         };
         try {
           for (const role of ["a", "b"]) {

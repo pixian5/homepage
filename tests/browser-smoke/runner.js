@@ -977,25 +977,7 @@
         checks.push("Popup 页面渲染与书签列表加载");
       }
       {
-        const data = await stored();
-        Object.assign(data.nodes, {
-          smoke_drag_item: {
-            id: "smoke_drag_item",
-            type: "item",
-            title: "并发拖拽书签",
-            url: "https://example.invalid/concurrent-drag",
-            iconType: "color",
-          },
-          smoke_drag_a: { id: "smoke_drag_a", type: "folder", title: "拖拽 A", children: [], updatedAt: 1 },
-          smoke_drag_b: { id: "smoke_drag_b", type: "folder", title: "拖拽 B", children: [], updatedAt: 1 },
-        });
-        data.groups[0].nodes.push("smoke_drag_item", "smoke_drag_a", "smoke_drag_b");
-        data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
-        await api.storage.local.set({ [config.storageKey]: data });
-        await waitFor(async () => {
-          const saved = await stored();
-          return ["smoke_drag_item", "smoke_drag_a", "smoke_drag_b"].every((id) => saved.nodes[id]);
-        }, "并发拖动测试数据落盘");
+        const rootGroupId = (await stored()).groups[0].id;
         const frames = [];
         const loadFrame = async (frame, role) => {
           await new Promise((resolve, reject) => {
@@ -1010,40 +992,10 @@
           );
           // 导航验收会记住嵌套目录，各并发子页面通过正常入口返回同一个根目录。
           const rootTab = [...frame.contentDocument.querySelectorAll("#groupTabs [data-group-id]")].find(
-            (tab) => tab.dataset.groupId === data.groups[0].id,
+            (tab) => tab.dataset.groupId === rootGroupId,
           );
           if (!rootTab) throw new Error("拖拽子页面缺少本程序根分组");
           rootTab.click();
-          try {
-            await waitFor(
-              () =>
-                frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_item"]') &&
-                frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_a"]') &&
-                frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_b"]'),
-              "拖拽子页面根目录卡片渲染",
-            );
-          } catch (error) {
-            const saved = await stored();
-            const activeTab = frame.contentDocument.querySelector("#groupTabs .active")?.dataset.groupId || "";
-            const visibleIds = [...frame.contentDocument.querySelectorAll("#grid .tile")].map(
-              (tile) => tile.dataset.id,
-            );
-            throw new Error(
-              String(error.message) +
-                "；诊断=" +
-                JSON.stringify({
-                  activeTab,
-                  targetGroup: data.groups[0].id,
-                  targetGroupNodes: saved.groups.find((group) => group.id === data.groups[0].id)?.nodes || [],
-                  expectedNodes: ["smoke_drag_item", "smoke_drag_a", "smoke_drag_b"].map((id) => !!saved.nodes[id]),
-                  visibleIds,
-                  gridClass: frame.contentDocument.getElementById("grid").className,
-                  homepageClass: frame.contentDocument.querySelector(".homepage-grid")?.className || "",
-                  browserView: frame.contentWindow.localStorage.getItem("homepage_browser_view"),
-                  browserViewClass: frame.contentDocument.getElementById("browserBookmarksView")?.className || "",
-                }),
-            );
-          }
         };
         try {
           for (const role of ["a", "b"]) {
@@ -1051,6 +1003,41 @@
             frame.style.cssText = "position:fixed;left:-9999px;width:1000px;height:720px;";
             frames.push(frame);
             await loadFrame(frame, role);
+          }
+          // 先让两页完成启动和根目录选择，再写入同一份初始数据，避免启动期间的保存覆盖测试布局。
+          const data = await stored();
+          const root = data.groups.find((group) => group.id === rootGroupId);
+          if (!root) throw new Error("并发拖动测试缺少本程序根分组");
+          const dragIds = ["smoke_drag_item", "smoke_drag_a", "smoke_drag_b"];
+          for (const group of data.groups) group.nodes = group.nodes.filter((id) => !dragIds.includes(id));
+          for (const node of Object.values(data.nodes)) {
+            if (node.type === "folder") node.children = (node.children || []).filter((id) => !dragIds.includes(id));
+          }
+          Object.assign(data.nodes, {
+            smoke_drag_item: {
+              id: "smoke_drag_item",
+              type: "item",
+              title: "并发拖拽书签",
+              url: "https://example.invalid/concurrent-drag",
+              iconType: "color",
+            },
+            smoke_drag_a: { id: "smoke_drag_a", type: "folder", title: "拖拽 A", children: [], updatedAt: 1 },
+            smoke_drag_b: { id: "smoke_drag_b", type: "folder", title: "拖拽 B", children: [], updatedAt: 1 },
+          });
+          root.nodes.push(...dragIds);
+          data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
+          await api.storage.local.set({ [config.storageKey]: data });
+          await waitFor(async () => {
+            const saved = await stored();
+            return dragIds.every(
+              (id) => saved.nodes[id] && saved.groups.find((group) => group.id === rootGroupId)?.nodes.includes(id),
+            );
+          }, "并发拖动测试数据落盘到根目录");
+          for (const frame of frames) {
+            await waitFor(
+              () => dragIds.every((id) => frame.contentDocument.querySelector('#grid .tile[data-id="' + id + '"]')),
+              "两页加载相同并发拖动基线",
+            );
           }
           // 两次事件在同一任务内派发，保存链在两页都已编辑后才进入异步写盘。
           for (const [index, frame] of frames.entries()) {

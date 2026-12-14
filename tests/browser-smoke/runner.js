@@ -701,7 +701,9 @@
         Object.assign(data.settings, { lastActiveGroupId: data.groups[0].id, defaultGroupMode: "last" });
         data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
         await api.storage.local.set({ [config.storageKey]: data });
-        const nativeRoot = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
+        const nativeRoot = (await api.bookmarks.getTree())[0].children.find(
+          (node) => node.folderType === "bookmarks-bar" || node.id === "toolbar_____" || node.id === "1",
+        );
         const nativeParent = await api.bookmarks.create({ parentId: nativeRoot.id, title: "原生展开父目录" });
         const nativeChild = await api.bookmarks.create({ parentId: nativeParent.id, title: "原生双区查找目录" });
         const nativeMatch = await api.bookmarks.create({
@@ -1001,6 +1003,19 @@
           await waitFor(
             () => frame.contentDocument?.documentElement.dataset.homepageReady === "true",
             "拖拽子页面初始化",
+          );
+          // 导航验收会记住嵌套目录，各并发子页面通过正常入口返回同一个根目录。
+          const rootTab = [...frame.contentDocument.querySelectorAll("#groupTabs [data-group-id]")].find(
+            (tab) => tab.dataset.groupId === data.groups[0].id,
+          );
+          if (!rootTab) throw new Error("拖拽子页面缺少本程序根分组");
+          rootTab.click();
+          await waitFor(
+            () =>
+              frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_item"]') &&
+              frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_a"]') &&
+              frame.contentDocument.querySelector('#grid .tile[data-id="smoke_drag_b"]'),
+            "拖拽子页面根目录卡片渲染",
           );
         };
         try {

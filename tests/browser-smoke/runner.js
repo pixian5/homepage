@@ -1029,8 +1029,9 @@
         try {
           for (const role of ["a", "b"]) {
             const frame = document.createElement("iframe");
-            // 测试浏览器以无头方式运行，让子页完整绘制，并忽略鼠标输入以免挡住外围脚本。
-            frame.style.cssText = "position:fixed;left:0;top:0;width:1000px;height:720px;pointer-events:none;";
+            // 测试浏览器以无头方式运行，让两个子页并排绘制，避免完全重叠时相互遮挡。
+            const left = role === "a" ? 0 : 400;
+            frame.style.cssText = `position:fixed;left:${left}px;top:0;width:400px;height:720px;pointer-events:none;`;
             frames.push(frame);
             await loadFrame(frame, role);
           }
@@ -1128,10 +1129,41 @@
             );
             source.dispatchEvent(new win.DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
           }
-          await waitFor(async () => {
+          try {
+            await waitFor(async () => {
+              const saved = await stored();
+              return saved.nodes.smoke_drag_a.updatedAt > 1 && saved.nodes.smoke_drag_b.updatedAt > 1;
+            }, "两页拖拽均已保存");
+          } catch (error) {
             const saved = await stored();
-            return saved.nodes.smoke_drag_a.updatedAt > 1 && saved.nodes.smoke_drag_b.updatedAt > 1;
-          }, "两页拖拽均已保存");
+            const activeTab = await api.tabs.get(smokeTab.id).catch(() => null);
+            throw new Error(
+              String(error.message) +
+                "；并发拖拽诊断=" +
+                JSON.stringify({
+                  pageVisibility: document.visibilityState,
+                  pageHasFocus: document.hasFocus(),
+                  tabActive: activeTab?.active ?? null,
+                  activationResultActive: activationResult?.active ?? null,
+                  folderUpdates: {
+                    smoke_drag_a: saved.nodes.smoke_drag_a?.updatedAt ?? null,
+                    smoke_drag_b: saved.nodes.smoke_drag_b?.updatedAt ?? null,
+                  },
+                  placement: saved._syncMeta?.placementClock?.smoke_drag_item || null,
+                  frames: frames.map((frame, index) => ({
+                    role: index === 0 ? "a" : "b",
+                    ready: frame.contentDocument?.documentElement.dataset.homepageReady || "",
+                    visibility: frame.contentDocument?.visibilityState || "",
+                    width: frame.contentWindow?.innerWidth ?? null,
+                    renderedCount: frame.contentDocument?.getElementById("grid")?.dataset.renderedCount || "",
+                    source: Boolean(frame.contentDocument?.querySelector('#grid .tile[data-id="smoke_drag_item"]')),
+                    targetA: Boolean(frame.contentDocument?.querySelector('#grid .tile[data-id="smoke_drag_a"]')),
+                    targetB: Boolean(frame.contentDocument?.querySelector('#grid .tile[data-id="smoke_drag_b"]')),
+                  })),
+                  recentErrors: errors.slice(-8),
+                }),
+            );
+          }
           const saved = await stored();
           const locations = [
             ...saved.groups.map((group) => ({ id: group.id, list: group.nodes })),

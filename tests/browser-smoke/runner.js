@@ -1027,12 +1027,35 @@
           root.nodes.push(...dragIds);
           data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
           await api.storage.local.set({ [config.storageKey]: data });
-          await waitFor(async () => {
+          try {
+            await waitFor(async () => {
+              const saved = await stored();
+              return dragIds.every(
+                (id) => saved.nodes[id] && saved.groups.find((group) => group.id === rootGroupId)?.nodes.includes(id),
+              );
+            }, "并发拖动测试数据落盘到根目录");
+          } catch (error) {
             const saved = await stored();
-            return dragIds.every(
-              (id) => saved.nodes[id] && saved.groups.find((group) => group.id === rootGroupId)?.nodes.includes(id),
+            const placements = [
+              ...saved.groups.map((group) => ({ id: group.id, nodes: group.nodes || [] })),
+              ...Object.values(saved.nodes)
+                .filter((node) => node.type === "folder")
+                .map((node) => ({ id: node.id, nodes: node.children || [] })),
+            ].map(({ id, nodes }) => ({ id, dragIds: nodes.filter((nodeId) => dragIds.includes(nodeId)) }));
+            throw new Error(
+              String(error.message) +
+                "；归属诊断=" +
+                JSON.stringify({
+                  rootGroupId,
+                  groupNodes: saved.groups.find((group) => group.id === rootGroupId)?.nodes || [],
+                  nodes: dragIds.map((id) => ({ id, ...saved.nodes[id] })),
+                  placements: placements.filter((placement) => placement.dragIds.length),
+                  placementClocks: Object.fromEntries(
+                    dragIds.map((id) => [id, saved._syncMeta?.placementClock?.[id] || null]),
+                  ),
+                }),
             );
-          }, "并发拖动测试数据落盘到根目录");
+          }
           for (const frame of frames) {
             await waitFor(
               () => dragIds.every((id) => frame.contentDocument.querySelector('#grid .tile[data-id="' + id + '"]')),

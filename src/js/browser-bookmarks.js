@@ -15,6 +15,7 @@ var HomepageBrowserBookmarks = (() => {
     iconManager,
     getHomepageDrag,
     getSearchQuery = () => "",
+    onEmptyStateChanged = () => {},
     moveAcross,
     onMoveError = () => {},
     selectNative = () => {},
@@ -23,7 +24,7 @@ var HomepageBrowserBookmarks = (() => {
     doc = document,
     logger = console,
   }) {
-    const { section, toggle, panel, tree, status, retry, view, grid, back, title, homepageGrid, emptyState } = elements;
+    const { section, toggle, panel, tree, status, retry, view, grid, back, title, homepageGrid } = elements;
     let nativeTree = [];
     let toolbarId = null;
     let selectedId = null;
@@ -299,8 +300,9 @@ var HomepageBrowserBookmarks = (() => {
       doc.body.classList.toggle("browser-bookmarks-active", active && !searching);
       view.classList.toggle("hidden", !active && !searching);
       homepageGrid?.classList.toggle("hidden", active && !searching);
+      // 共用空状态由主页根据两区结果统一更新，避免异步渲染互相覆盖。
+      onEmptyStateChanged();
       if (!active && !searching) return;
-      emptyState?.classList.add("hidden");
       const node = findNode(selectedId) || findNode(toolbarId);
       const previousId = selectedId;
       selectedId = node?.id || null;
@@ -358,9 +360,7 @@ var HomepageBrowserBookmarks = (() => {
           t,
           isRecentGroup: () => false,
           qs: () => null,
-          updateEmptyState: () => {
-            emptyState?.classList.add("hidden");
-          },
+          updateEmptyState: onEmptyStateChanged,
         })
       : null;
 
@@ -592,6 +592,7 @@ var HomepageBrowserBookmarks = (() => {
       refresh,
       updateLabels,
       renderActive,
+      getSearchResultCount: () => (granted && getSearchQuery().trim() ? searchNodes().length : 0),
       deactivate,
       nativeSource,
       isActive: () => active,

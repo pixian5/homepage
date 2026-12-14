@@ -90,6 +90,8 @@ function setup({
   historyStatus = "ok",
   loadIconCache = async () => ({ cached: true }),
   getSearchQuery = () => "",
+  getAdditionalSearchResultCount = () => 0,
+  suppressEmptyState = () => false,
 } = {}) {
   const state = { activeGroupId, openFolderId };
   const data = {
@@ -157,6 +159,8 @@ function setup({
     getState: () => state,
     getCurrentNodes: () => groupNodes.map((id) => nodes[id]).filter(Boolean),
     getSearchQuery,
+    getAdditionalSearchResultCount,
+    suppressEmptyState,
     getRecentItems: () => recentItems,
     loadIconCache,
     ...managers,
@@ -433,6 +437,38 @@ describe("grid-renderer updateEmptyState", () => {
     const withData = mk("ok", [{ id: "recent_0", url: "https://x.example.com/" }]);
     withData.renderer.updateEmptyState();
     assert.ok(withData.emptyState.classes.has("hidden"), "有历史数据时隐藏空状态");
+  });
+});
+
+describe("两区搜索共用空状态", () => {
+  it("浏览器区域的搜索结果变化后重新计算共用提示", () => {
+    let browserMatches = 0;
+    const context = setup({
+      groupNodes: [],
+      getSearchQuery: () => "only-in-browser",
+      getAdditionalSearchResultCount: () => browserMatches,
+    });
+    context.renderer.updateEmptyState();
+    assert.ok(!context.emptyState.classes.has("hidden"), "两区均无结果时显示提示");
+    browserMatches = 1;
+    context.renderer.updateEmptyState();
+    assert.ok(context.emptyState.classes.has("hidden"), "浏览器有结果时隐藏提示");
+    browserMatches = 0;
+    context.renderer.updateEmptyState();
+    assert.ok(!context.emptyState.classes.has("hidden"), "浏览器结果移除后恢复提示");
+    assert.equal(context.emptyTitle.textContent, "search.noResults");
+    assert.equal(context.emptyDesc.textContent, "only-in-browser");
+  });
+
+  it("独立浏览器目录隐藏主页空状态，返回主页后恢复引导", () => {
+    let nativeActive = true;
+    const context = setup({ groupNodes: [], suppressEmptyState: () => nativeActive });
+    context.renderer.updateEmptyState();
+    assert.ok(context.emptyState.classes.has("hidden"));
+    nativeActive = false;
+    context.renderer.updateEmptyState();
+    assert.ok(!context.emptyState.classes.has("hidden"));
+    assert.equal(context.emptyTitle.textContent, "empty.title");
   });
 });
 

@@ -344,6 +344,10 @@ var HomepageGridRenderer = (() => {
         return;
       }
       const elements = deps.getElements();
+      if (deps.suppressEmptyState?.()) {
+        elements.emptyState.classList.add("hidden");
+        return;
+      }
       const { activeGroupId } = deps.getState();
       const emptyTitle = deps.qs(".empty-title", elements.emptyState);
       const emptyDesc = deps.qs(".empty-desc", elements.emptyState);
@@ -356,7 +360,8 @@ var HomepageGridRenderer = (() => {
         if (emptyTitle) emptyTitle.textContent = deps.t("search.noResults");
         if (emptyDesc) emptyDesc.textContent = query;
         if (emptyCheck) emptyCheck.classList.add("hidden");
-        elements.emptyState.classList.toggle("hidden", matches);
+        const additionalMatches = Number(deps.getAdditionalSearchResultCount?.()) || 0;
+        elements.emptyState.classList.toggle("hidden", matches || additionalMatches > 0);
         return;
       }
 

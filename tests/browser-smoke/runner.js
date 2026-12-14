@@ -722,12 +722,12 @@
         };
         const node = (selector) => frame.contentDocument.querySelector(selector);
         const native = (id) => node(`#browserBookmarksTree [data-bookmark-id="${id}"]`);
-        const search = async (query) => {
+        const search = async (query, homepageCount = query === "双区查找" ? 2 : 0) => {
           const input = node("#topSearch");
           input.value = query;
           input.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
           await waitFor(
-            () => node("#homepageSearchTitle").textContent.endsWith(query === "双区查找" ? "· 2" : "· 0"),
+            () => node("#homepageSearchTitle").textContent.endsWith(`· ${homepageCount}`),
             "两区搜索数量更新",
           );
         };
@@ -804,17 +804,35 @@
             () => !node("#topSearch").value && node(`#browserBookmarksGrid [data-id="${nativeMatch.id}"]`),
             "原生搜索结果打开目录结束搜索",
           );
+          await search("navigation.invalid/match", 1);
+          await waitFor(
+            () =>
+              node("#grid").children.length === 1 &&
+              node("#browserBookmarksGrid").children.length === 0 &&
+              node("#emptyState").classList.contains("hidden"),
+            "仅本程序有搜索结果时隐藏共用空状态",
+          );
+          await search("navigation.invalid/native");
+          await waitFor(
+            () =>
+              node("#grid").children.length === 0 &&
+              node("#browserBookmarksGrid").children.length === 1 &&
+              node("#emptyState").classList.contains("hidden"),
+            "仅浏览器书签有搜索结果时隐藏共用空状态",
+          );
           await search("没有任何匹配的测试查询");
           await waitFor(
             () =>
               node("#browserBookmarksTitle").textContent.endsWith("· 0") &&
-              !node("#browserBookmarksGrid").children.length,
-            "搜索无结果数量一致",
+              !node("#browserBookmarksGrid").children.length &&
+              !node("#grid").children.length &&
+              !node("#emptyState").classList.contains("hidden"),
+            "两区搜索均无结果时显示共用空状态",
           );
           node("#topSearch").dispatchEvent(
             new frame.contentWindow.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
           );
-          checks.push("两区标题网址全局搜索、目录导航、无结果及清空恢复");
+          checks.push("两区全局搜索分别命中、共用无结果提示、目录导航及清空恢复");
           node('#groupTabs [data-group-id="smoke_navigation_child"]').click();
           await waitFor(() => node('#grid [data-id="smoke_navigation_match"]'), "触摸来源准备");
           await touch(node('#grid [data-id="smoke_navigation_match"]'), native(nativeChild.id), true);

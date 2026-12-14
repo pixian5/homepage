@@ -19,10 +19,44 @@
     void fetch(config.reportUrl + "/progress", { method: "POST", body: JSON.stringify({ label }) }).catch(() => {});
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
-      if (await predicate()) return;
+      let timeoutId;
+      let result;
+      try {
+        result = await Promise.race([
+          Promise.resolve()
+            .then(predicate)
+            .then((value) => ({ settled: true, value })),
+          new Promise((resolve) => {
+            timeoutId = setTimeout(() => resolve({ settled: false }), Math.max(1, deadline - Date.now()));
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      if (!result.settled) throw new Error(`等待判断超时：${label}；异步判断在阶段期限内未返回`);
+      if (result.value) return;
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
     throw new Error(`等待失败：${label}；脚本错误：${errors.join("；")}`);
+  };
+  // 诊断读取也必须有期限，避免它们再次被同一个未返回的浏览器接口卡住。
+  const readForDiagnostics = async (operation) => {
+    let timeoutId;
+    try {
+      return await Promise.race([
+        Promise.resolve()
+          .then(operation)
+          .then(
+            (value) => ({ status: "ok", value }),
+            (error) => ({ status: "error", error: String(error) }),
+          ),
+        new Promise((resolve) => {
+          timeoutId = setTimeout(() => resolve({ status: "timeout" }), 1000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
   };
   const click = (selector) => {
     const element = document.querySelector(selector);
@@ -1167,8 +1201,12 @@
               return saved.nodes.smoke_drag_a.updatedAt > 1 && saved.nodes.smoke_drag_b.updatedAt > 1;
             }, "两页拖拽均已保存");
           } catch (error) {
-            const saved = await stored();
-            const activeTab = await api.tabs.get(smokeTab.id).catch(() => null);
+            const [savedRead, tabRead] = await Promise.all([
+              readForDiagnostics(stored),
+              readForDiagnostics(() => api.tabs.get(smokeTab.id)),
+            ]);
+            const saved = savedRead.value || null;
+            const activeTab = tabRead.value || null;
             throw new Error(
               String(error.message) +
                 "；并发拖拽诊断=" +
@@ -1177,11 +1215,14 @@
                   pageHasFocus: document.hasFocus(),
                   tabActive: activeTab?.active ?? null,
                   activationResultActive: activationResult?.active ?? null,
+                  storageReadStatus: savedRead.status,
+                  storageReadError: savedRead.error || null,
+                  tabReadStatus: tabRead.status,
                   folderUpdates: {
-                    smoke_drag_a: saved.nodes.smoke_drag_a?.updatedAt ?? null,
-                    smoke_drag_b: saved.nodes.smoke_drag_b?.updatedAt ?? null,
+                    smoke_drag_a: saved?.nodes?.smoke_drag_a?.updatedAt ?? null,
+                    smoke_drag_b: saved?.nodes?.smoke_drag_b?.updatedAt ?? null,
                   },
-                  placement: saved._syncMeta?.placementClock?.smoke_drag_item || null,
+                  placement: saved?._syncMeta?.placementClock?.smoke_drag_item || null,
                   frames: frames.map((frame, index) => ({
                     role: index === 0 ? "a" : "b",
                     ready: frame.contentDocument?.documentElement.dataset.homepageReady || "",

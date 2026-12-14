@@ -1211,6 +1211,7 @@
           // 火狐会节流视口外 iframe 的动画帧；无界面测试将布局探针放入可绘制区域。
           frame.style.left = "0px";
           frame.style.top = "0px";
+          frame.style.width = "1000px";
           await loadFrame(frame, "layout");
           for (const width of [1680, 1280, 900, 720, 375]) {
             frame.style.width = width + "px";

@@ -169,12 +169,13 @@ test("连续新增按事件顺序处理，较新的在前，未触碰已有书�
 
 test("新文件夹、已在首位、受管理网址和缺少父目录的事件不置顶", async () => {
   const { api, create, state, settle } = setup();
-  create("folder-new", { url: undefined });
+  api.bookmarks.onCreated.emit("folder-new", { id: "folder-new", parentId: "folder", index: 2, title: "新目录" });
   create("first", { index: 0 });
   create("managed", { unmodifiable: "managed" });
   api.bookmarks.onCreated.emit("orphan", { id: "orphan", url: "https://new.invalid/orphan" });
   await settle();
   assert.deepEqual(state.calls, []);
+  assert.equal(state.reads, 0, "文件夹与不可处理的新增事件不应查询网址");
 });
 
 test("待处理期间移动到其它文件夹时取消，不追踪到最终目录再次置顶", async () => {
@@ -307,7 +308,10 @@ test("移动失败只尝试一次，不因移动事件再次置顶，后续新�
 
 test("本程序批量迁移遵循指定顺序，完成后新收藏继续置顶", async () => {
   const { create, ids, state, settle } = setup();
-  state.store.homepage_bookmark_transfer = { direction: "to_browser" };
+  state.store.homepage_bookmark_transfer = {
+    direction: "to_browser",
+    created: { first: "transferred-a", second: "transferred-b" },
+  };
   create("transferred-a");
   create("transferred-b");
   await settle();
@@ -317,6 +321,66 @@ test("本程序批量迁移遵循指定顺序，完成后新收藏继续置顶",
   create("normal");
   await settle();
   assert.equal(ids()[0], "normal");
+});
+
+test("未完成移动不影响其它目录和同目录的普通收藏置顶", async () => {
+  const { create, ids, state, settle } = setup();
+  create("other-existing", { parentId: "other", index: 0 });
+  state.store.homepage_bookmark_transfer = {
+    direction: "to_browser",
+    created: { source: "moved-id" },
+    pendingCreate: { parentId: "folder", marker: "【首页移动:test:source】程序迁移" },
+  };
+  create("normal-same-folder");
+  create("normal-other-folder", { parentId: "other" });
+  await settle();
+  assert.equal(ids()[0], "normal-same-folder");
+  assert.equal(ids("other")[0], "normal-other-folder");
+  assert.ok(state.calls.some((call) => call.id === "normal-same-folder"));
+  assert.ok(state.calls.some((call) => call.id === "normal-other-folder"));
+});
+
+test("迁移创建事件早于返回编号时通过唯一标记跳过置顶", async () => {
+  const { create, ids, state, settle } = setup();
+  const title = "【首页移动:test:source】迁移网址";
+  state.store.homepage_bookmark_transfer = {
+    direction: "to_browser",
+    created: {},
+    pendingCreate: { parentId: "folder", marker: title },
+  };
+  create("transferred", { title });
+  await settle();
+  assert.equal(ids().at(-1), "transferred");
+  assert.deepEqual(state.calls, []);
+});
+
+test("迁移创建事件在待办清除后到达时仍保留迁移顺序", async () => {
+  const { create, ids, state, settle } = setup();
+  create("late-transfer", { title: "【首页移动:123e4567-e89b-12d3-a456-426614174000:source】迁移网址" });
+  await settle();
+  assert.equal(ids().at(-1), "late-transfer");
+  assert.deepEqual(state.calls, []);
+});
+
+test("后台恢复状态之前收到导入末条和结束事件时，仅普通收藏置顶", async () => {
+  const { api, create, state, settle } = setup({ initialImport: true });
+  create("last-imported");
+  api.bookmarks.onImportEnded.emit();
+  create("first-normal");
+  await settle();
+  assert.deepEqual(
+    state.calls.map((call) => call.id),
+    ["first-normal"],
+  );
+});
+
+test("恢复状态之前手动移动出去又移回原位时也取消新增置顶", async () => {
+  const { create, move, state, settle } = setup();
+  create("moved-before-ready");
+  move("moved-before-ready", { parentId: "other", index: 0 });
+  move("moved-before-ready", { parentId: "folder", index: 2 });
+  await settle();
+  assert.deepEqual(state.calls, []);
 });
 
 test("缺少批量导入事件时停用，避免误改不支持平台的导入顺序", async () => {

@@ -1,4 +1,5 @@
 /** 本程序与浏览器书签之间的移动，目标落盘后才移除来源，持久记录支持中断恢复。 */
+import { exportNetscapeBookmarksHtml } from "./bookmark-html.js";
 import { createFolderNode, createItemNode, isAllBookmarksGroup, markNodeDeleted } from "./data-utils.js";
 import { callExtensionApi, isLocalTrimWarning, normalizeUrl } from "./shared-utils.js";
 import { createBackupSnapshot, loadDataFromArea, saveData } from "./storage.js";
@@ -66,6 +67,11 @@ var HomepageBookmarkTransfer = (() => {
     return { node: converted, children: (node.children || []).map(buildHomeTree) };
   }
 
+  function homeToNative(node) {
+    if (node.type !== "folder") return { title: node.title, url: node.url };
+    return { title: node.title, children: (node.children || []).map(homeToNative) };
+  }
+
   function flattenHomeTree(tree) {
     const children = tree.children.map(flattenHomeTree);
     const nodes = Object.assign({}, ...children.map((child) => child.nodes));
@@ -100,12 +106,17 @@ var HomepageBookmarkTransfer = (() => {
     loadHomepage = loadDataFromArea,
     saveHomepage = saveData,
     getDeviceId = getOrCreateDeviceId,
+    locks = globalThis.navigator?.locks,
   } = {}) {
     const call = (method, args) => callExtensionApi(api, api.bookmarks, method, args);
     const area = api?.storage?.local;
     const readJournal = async () => (await callExtensionApi(api, area, "get", [journalKey]))[journalKey];
     const writeJournal = (journal) => callExtensionApi(api, area, "set", [{ [journalKey]: journal }]);
     const clearJournal = () => callExtensionApi(api, area, "remove", [journalKey]);
+
+    function markerTitle(journal, source) {
+      return `【首页移动:${journal.id}:${source.id}】${source.title || ""}`;
+    }
 
     async function saveHome(data, baseline, validateLatest) {
       const placement = collectPlacementSnapshot(baseline);
@@ -133,87 +144,245 @@ var HomepageBookmarkTransfer = (() => {
       return result[0];
     }
 
-    async function removeNativeSource(source) {
-      const latest = findNative(await call("getTree", []), source.id);
-      if (!latest) return;
+    async function readNativeChild(source) {
+      const children = await call("getChildren", [source.parentId]);
+      const node = children?.find((child) => child.id === source.id);
+      if (!node) return null;
+      if (!node.url) node.children = await call("getChildren", [node.id]);
+      return node;
+    }
+
+    async function removeNativeSource(source, journal) {
+      const latest = await readNativeChild(source);
+      if (!latest) {
+        return;
+      }
       if (nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...latest, children: [] }))
         throw new Error("source_changed");
       const expectedIds = new Set((source.children || []).map((child) => child.id));
       if ((latest.children || []).some((child) => !expectedIds.has(child.id))) throw new Error("source_changed");
-      for (const child of source.children || []) await removeNativeSource(child);
+      for (const child of source.children || []) {
+        const present = latest.children?.some((entry) => entry.id === child.id);
+        if (present) await removeNativeSource(child, journal);
+      }
+      const beforeRemove = await readNativeChild(source);
+      if (!beforeRemove) return;
+      if (
+        beforeRemove.children?.length ||
+        nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...beforeRemove, children: [] })
+      )
+        throw new Error("source_changed");
       // 文件夹只在空目录时移除，移动期间新增的内容会让浏览器拒绝删除。
-      await call("remove", [source.id]);
+      const removedEvent = api.bookmarks.onRemoved;
+      if (!removedEvent?.addListener) throw new Error("removal_verification_unavailable");
+      let listener;
+      let timer;
+      const receipt = new Promise((resolve) => {
+        listener = (id, info) => {
+          if (id === source.id)
+            resolve(info?.node ? { ...info.node, parentId: info.node.parentId || info.parentId } : null);
+        };
+        removedEvent.addListener(listener);
+      });
+      try {
+        await call("remove", [source.id]);
+        // 原生接口没有条件删除，以删除事件带回的实际内容核对最后一次读取后的变化。
+        const removed = await Promise.race([
+          receipt,
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), 1500);
+          }),
+        ]);
+        if (!removed) throw new Error("removal_verification_unavailable");
+        if (nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...removed, children: [] })) {
+          journal.changedSources ||= [];
+          journal.changedSources.push(removed);
+          await writeJournal(journal);
+          throw new Error("source_changed");
+        }
+      } finally {
+        clearTimeout(timer);
+        removedEvent.removeListener(listener);
+      }
+    }
+
+    async function findPendingNative(parentId, source, journal) {
+      const marker = markerTitle(journal, source);
+      const children = await call("getChildren", [parentId]);
+      const matches = (children || []).filter((node) => node.title === marker);
+      if (matches.length > 1) throw new Error("target_ambiguous");
+      const match = matches[0];
+      if (
+        match &&
+        (source.type === "folder" ? Boolean(match.url) : normalizeUrl(match.url) !== normalizeUrl(source.url))
+      )
+        throw new Error("target_changed");
+      return match || null;
     }
 
     async function createNativeTree(source, parentId, journal) {
       let id = journal.created[source.id];
       if (!id) {
-        const details = { parentId, title: source.title || "" };
-        if (source.type !== "folder") details.url = normalizeUrl(source.url);
-        if (source.id === journal.source.id && Number.isInteger(journal.index)) details.index = journal.index;
-        const created = await call("create", [details]);
-        id = created.id;
-        journal.created[source.id] = id;
-        try {
+        const pending = journal.pendingCreate?.sourceId === source.id ? journal.pendingCreate : null;
+        const existing = pending ? await findPendingNative(parentId, source, journal) : null;
+        if (existing) {
+          id = existing.id;
+        } else {
+          // 已发出但未记下结果的创建不得按网址猜测，也不能盲目再次创建。
+          if (pending) throw new Error("creation_unconfirmed");
+          const marker = markerTitle(journal, source);
+          journal.pendingCreate = { sourceId: source.id, parentId, marker };
           await writeJournal(journal);
-        } catch (error) {
-          // 记录失败时撤销刚创建的空节点，来源仍完整保留。
-          await call("remove", [id]);
-          delete journal.created[source.id];
-          throw error;
+          const details = { parentId, title: marker };
+          if (source.type !== "folder") details.url = normalizeUrl(source.url);
+          if (source.id === journal.source.id && Number.isInteger(journal.index)) details.index = journal.index;
+          const created = await call("create", [details]);
+          id = created?.id;
+          if (!id) throw new Error("target_missing");
         }
+        journal.created[source.id] = id;
+        journal.pendingCreate = null;
+        await writeJournal(journal);
       }
       const actual = await subtree(id);
       if (
-        actual.title !== (source.title || "") ||
+        ![source.title || "", markerTitle(journal, source)].includes(actual.title) ||
         actual.parentId !== parentId ||
         (source.type !== "folder" && normalizeUrl(actual.url) !== normalizeUrl(source.url))
       )
         throw new Error("target_changed");
+      if (actual.title !== (source.title || "")) await call("update", [id, { title: source.title || "" }]);
       for (const child of source.type === "folder" ? source.children || [] : [])
         await createNativeTree(child, id, journal);
       return id;
     }
 
+    async function archiveRecovery(journal, reason) {
+      // 恢复材料独立保存，普通历史备份设为零或被裁剪时仍可找回。
+      const key =
+        reason === "completed"
+          ? "homepage_bookmark_transfer_last_completed"
+          : `homepage_bookmark_transfer_recovery_${journal.id}`;
+      await callExtensionApi(api, area, "set", [{ [key]: { ...journal, archivedAt: Date.now(), reason } }]);
+      logger.info("[bookmarks] 已保存独立移动恢复材料", { transferId: journal.id, reason });
+    }
+
+    function collectHomeIds(node) {
+      return [node.id, ...(node.type === "folder" ? (node.children || []).flatMap(collectHomeIds) : [])];
+    }
+
+    async function verifyNativeTarget(journal, rootId) {
+      const parent = await subtree(journal.targetId);
+      if (parent.url || parent.unmodifiable) throw new Error("target_missing");
+      const created = await subtree(rootId);
+      if (created.parentId !== journal.targetId || !matchesCreatedNative(journal.source, created, journal.created))
+        throw new Error("target_changed");
+    }
+
+    function assertHomeTarget(data, rootId, targetId, expectedNodes) {
+      const { list } = getContainer(data, targetId);
+      if (!list.includes(rootId)) throw new Error("target_changed");
+      const actualContent = homeContent(homeTree(data, rootId));
+      const expectedContent = homeContent(homeTree({ nodes: expectedNodes }, rootId));
+      if (actualContent !== expectedContent) throw new Error("target_changed");
+    }
+
+    function assertHomepageSource(data, journal) {
+      const source = homeTree(data, journal.source.id);
+      if (JSON.stringify(source) !== JSON.stringify(journal.source)) throw new Error("source_changed");
+      if (journal.sourcePlacement) {
+        const actualPlacement = collectPlacementSnapshot(data)[journal.source.id];
+        if (
+          !actualPlacement ||
+          actualPlacement.parentKind !== journal.sourcePlacement.parentKind ||
+          actualPlacement.parentId !== journal.sourcePlacement.parentId
+        )
+          throw new Error("source_changed");
+      }
+    }
+
+    function verifyHomepageRemoval(data, ids) {
+      for (const id of ids) {
+        if (data.nodes[id] || !data._syncMeta?.nodeTombstones?.[id]) throw new Error("source_changed");
+        if (data.groups.some((group) => group.nodes.includes(id))) throw new Error("source_changed");
+        if (Object.values(data.nodes).some((node) => node.type === "folder" && node.children.includes(id)))
+          throw new Error("source_changed");
+      }
+    }
+
     async function finish(journal) {
+      if (journal.changedSources?.length) throw new Error("source_changed");
       if (journal.direction === "to_homepage") {
+        if (!journal.sourceRemovalStarted) {
+          const initialSource = await subtree(journal.source.id);
+          if (nativeFingerprint(initialSource) !== nativeFingerprint(journal.source)) throw new Error("source_changed");
+        }
         const baseline = await readHome();
         const data = structuredClone(baseline);
         const converted = flattenHomeTree(journal.converted);
-        if (!data.nodes[converted.id] && !data._syncMeta?.nodeTombstones?.[converted.id]) {
+        if (data._syncMeta?.nodeTombstones?.[converted.id]) throw new Error("target_changed");
+        if (!data.nodes[converted.id]) {
           const { list } = getContainer(data, journal.targetId);
           Object.assign(data.nodes, converted.nodes);
           list.splice(Math.min(journal.index ?? list.length, list.length), 0, converted.id);
           await saveHome(data, baseline, (latest) => {
             getContainer(latest, journal.targetId);
+            if (latest.nodes[converted.id] || latest._syncMeta?.nodeTombstones?.[converted.id])
+              throw new Error("target_changed");
           });
         }
-        const stored = await readHome();
-        const expected = { nodes: converted.nodes };
-        if (homeContent(homeTree(stored, converted.id)) !== homeContent(homeTree(expected, converted.id)))
-          throw new Error("target_changed");
-        // 保存到本程序后再次读取来源，移动期间发生编辑时保留两边供用户核对。
-        await removeNativeSource(journal.source);
+        let stored = await readHome();
+        assertHomeTarget(stored, converted.id, journal.targetId, converted.nodes);
+        if (!journal.sourceRemovalStarted) {
+          const latestSource = await subtree(journal.source.id);
+          if (nativeFingerprint(latestSource) !== nativeFingerprint(journal.source)) throw new Error("source_changed");
+          journal.sourceRemovalStarted = true;
+          await writeJournal(journal);
+        }
+        // 保留删除阶段标记。中断后可继续清理剩余节点，因为本程序中的完整副本已逐项验证。
+        await removeNativeSource(journal.source, journal);
+        const remainingTree = await call("getTree", []);
+        const hasRemainingSource = (source) =>
+          Boolean(findNative(remainingTree, source.id)) || (source.children || []).some(hasRemainingSource);
+        if (hasRemainingSource(journal.source)) throw new Error("source_changed");
+        stored = await readHome();
+        assertHomeTarget(stored, converted.id, journal.targetId, converted.nodes);
       } else {
         const rootId = await createNativeTree(journal.source, journal.targetId, journal);
-        const created = await subtree(rootId);
-        if (!matchesCreatedNative(journal.source, created, journal.created)) throw new Error("target_changed");
+        await verifyNativeTarget(journal, rootId);
         const baseline = await readHome();
         if (baseline.nodes[journal.source.id]) {
-          if (JSON.stringify(homeTree(baseline, journal.source.id)) !== JSON.stringify(journal.source))
-            throw new Error("source_changed");
+          assertHomepageSource(baseline, journal);
           const data = structuredClone(baseline);
-          const ids = new Set(Object.keys(journal.created));
+          const ids = new Set(collectHomeIds(journal.source));
           for (const group of data.groups) group.nodes = group.nodes.filter((id) => !ids.has(id));
           for (const node of Object.values(data.nodes)) {
             if (node.type === "folder") node.children = node.children.filter((id) => !ids.has(id));
           }
           for (const id of ids) markNodeDeleted(data, id);
+          journal.sourceRemovalStarted = true;
+          await writeJournal(journal);
           await saveHome(data, baseline, (latest) => {
-            if (JSON.stringify(homeTree(latest, journal.source.id)) !== JSON.stringify(journal.source))
-              throw new Error("source_changed");
+            assertHomepageSource(latest, journal);
           });
+          const stored = await readHome();
+          verifyHomepageRemoval(stored, ids);
+          await verifyNativeTarget(journal, rootId);
+        } else if (journal.sourceRemovalStarted) {
+          const ids = new Set(collectHomeIds(journal.source));
+          verifyHomepageRemoval(baseline, ids);
+          await verifyNativeTarget(journal, rootId);
+        } else {
+          throw new Error("source_changed");
         }
+      }
+      // 只保留最近一次成功移动，未完成与主动保留的记录分别保留，避免每次成功都累积整棵树。
+      await archiveRecovery(journal, "completed");
+      if (journal.direction === "to_homepage") {
+        const converted = flattenHomeTree(journal.converted);
+        assertHomeTarget(await readHome(), converted.id, journal.targetId, converted.nodes);
+      } else {
+        await verifyNativeTarget(journal, journal.created[journal.source.id]);
       }
       await clearJournal();
       logger.info("[bookmarks] 跨分组移动完成", { direction: journal.direction, transferId: journal.id });
@@ -226,8 +395,7 @@ var HomepageBookmarkTransfer = (() => {
     }
 
     function serialized(task) {
-      const run = () =>
-        globalThis.navigator?.locks?.request ? navigator.locks.request("homepage_bookmark_transfer", task) : task();
+      const run = () => (locks?.request ? locks.request("homepage_bookmark_transfer", task) : task());
       const next = chain.then(run, run);
       chain = next.catch(() => {});
       return next;
@@ -241,10 +409,12 @@ var HomepageBookmarkTransfer = (() => {
         const journal = {
           id: crypto.randomUUID(),
           direction,
+          schemaVersion: 2,
           targetId,
           index,
-          backup: createBackupSnapshot(homepage),
           created: {},
+          pendingCreate: null,
+          sourceRemovalStarted: false,
         };
         if (direction === "to_homepage") {
           journal.source = await subtree(id);
@@ -269,6 +439,7 @@ var HomepageBookmarkTransfer = (() => {
           journal.converted = buildHomeTree(journal.source);
         } else {
           journal.source = homeTree(homepage, id);
+          journal.sourcePlacement = collectPlacementSnapshot(homepage)[id];
           validateHomeTree(journal.source);
           const parent = await subtree(targetId);
           if (parent.url || parent.unmodifiable) throw new Error("target_missing");
@@ -286,9 +457,45 @@ var HomepageBookmarkTransfer = (() => {
       });
     const cancel = () =>
       serialized(async () => {
+        const journal = await readJournal();
+        if (!journal) return { ok: true, skipped: true };
+        await archiveRecovery(journal, "keep_current_copies");
         await clearJournal();
+        logger.info("[bookmarks] 用户保留原始书签，清除未完成移动记录", {
+          direction: journal.direction,
+          transferId: journal.id,
+        });
+        return { ok: true, retainedCopies: true };
       });
-    return { move, recover, cancel };
+    const exportRecovery = async () => {
+      const saved = await callExtensionApi(api, area, "get", [null]);
+      const records = Object.entries(saved || {})
+        .filter(
+          ([key]) =>
+            key.startsWith("homepage_bookmark_transfer_recovery_") ||
+            key === "homepage_bookmark_transfer_last_completed",
+        )
+        .map(([, value]) => value);
+      records.sort((left, right) => Number(right.archivedAt || 0) - Number(left.archivedAt || 0));
+      if (saved?.[journalKey]) records.unshift(saved[journalKey]);
+      const data = { nodes: {}, groups: [{ id: "grp_all", order: -1, nodes: [] }] };
+      const seen = new Set();
+      for (const record of records) {
+        if (!record?.source || seen.has(record.id)) continue;
+        seen.add(record.id);
+        const source = record.direction === "to_homepage" ? record.source : homeToNative(record.source);
+        const converted = flattenHomeTree(buildHomeTree(source));
+        Object.assign(data.nodes, converted.nodes);
+        data.groups[0].nodes.push(converted.id);
+        for (const changed of record.changedSources || []) {
+          const observed = flattenHomeTree(buildHomeTree(changed));
+          Object.assign(data.nodes, observed.nodes);
+          data.groups[0].nodes.push(observed.id);
+        }
+      }
+      return exportNetscapeBookmarksHtml(data);
+    };
+    return { move, recover, cancel, exportRecovery };
   }
 
   return { createBookmarkTransfer };

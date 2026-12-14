@@ -15,6 +15,8 @@ var HomepageBookmarkAutoTop = (() => {
     let importing = false;
     let generation = 0;
     let importRevision = 0;
+    let loadingImportState = false;
+    const importEvents = [];
     let queue = Promise.resolve();
     let stateWrites = Promise.resolve();
     let ready = Promise.resolve();
@@ -37,6 +39,10 @@ var HomepageBookmarkAutoTop = (() => {
     }
 
     function importBegan() {
+      if (loadingImportState) {
+        importEvents.push(["begin"]);
+        return;
+      }
       importRevision++;
       importing = true;
       cancelAll("批量导入开始");
@@ -45,6 +51,10 @@ var HomepageBookmarkAutoTop = (() => {
     }
 
     function importEnded() {
+      if (loadingImportState) {
+        importEvents.push(["end"]);
+        return;
+      }
       importRevision++;
       importing = false;
       saveImportState(false);
@@ -52,6 +62,10 @@ var HomepageBookmarkAutoTop = (() => {
     }
 
     function cancelMoved(id) {
+      if (loadingImportState) {
+        importEvents.push(["move", id]);
+        return;
+      }
       const job = pending.get(id);
       // 自己的一次置顶也会触发移动事件；其它移动只取消，绝不产生新的置顶任务。
       if (job && !job.applying) {
@@ -61,12 +75,27 @@ var HomepageBookmarkAutoTop = (() => {
     }
 
     function cancelReordered(parentId) {
+      if (loadingImportState) {
+        importEvents.push(["reorder", parentId]);
+        return;
+      }
       for (const [id, job] of pending) {
         if (job.parentId === parentId && !job.applying) pending.delete(id);
       }
     }
 
+    function removed(id) {
+      if (loadingImportState) importEvents.push(["remove", id]);
+      else pending.delete(id);
+    }
+
     function created(id, node) {
+      // 本程序创建时附加唯一操作标记，事件晚于待办清除到达时也能保留迁移顺序。
+      if (/^【首页移动:[0-9a-f-]{36}:/.test(node?.title || "")) return;
+      if (loadingImportState) {
+        importEvents.push(["create", id, node]);
+        return;
+      }
       if (!started || importing || !node?.url || !node.parentId || node.unmodifiable || node.index === 0) return;
       if (pending.has(id)) return;
       const job = { id, parentId: node.parentId, index: node.index, url: node.url, generation, applying: false };
@@ -88,7 +117,13 @@ var HomepageBookmarkAutoTop = (() => {
           const { saved, error } = await context;
           if (error) throw error;
           if (!valid()) return;
-          if (saved?.[transferKey]?.direction === "to_browser") {
+          const journal = saved?.[transferKey];
+          const pendingCreate = journal?.pendingCreate;
+          const movedByHomepage =
+            journal?.direction === "to_browser" &&
+            (Object.values(journal.created || {}).includes(id) ||
+              (pendingCreate?.parentId === node.parentId && pendingCreate.marker === node.title));
+          if (movedByHomepage) {
             logger.info("[bookmarks:auto-top] 保留本程序批量迁移顺序", { id });
             return;
           }
@@ -120,6 +155,9 @@ var HomepageBookmarkAutoTop = (() => {
     function detach() {
       attached = false;
       cancelAll("权限撤销或后台停止");
+      importEvents.length = 0;
+      loadingImportState = false;
+      importRevision++;
       for (const cleanup of bookmarkCleanups.splice(0)) cleanup();
     }
 
@@ -137,24 +175,39 @@ var HomepageBookmarkAutoTop = (() => {
       )
         return;
       attached = true;
+      loadingImportState = true;
       // 同步注册事件，确保 Chrome 后台被新增书签唤醒时能接到首个事件。
       listen(bookmarks.onCreated, created, bookmarkCleanups);
       listen(bookmarks.onMoved, cancelMoved, bookmarkCleanups);
-      listen(bookmarks.onRemoved, (id) => pending.delete(id), bookmarkCleanups);
+      listen(bookmarks.onRemoved, removed, bookmarkCleanups);
       listen(bookmarks.onChildrenReordered, cancelReordered, bookmarkCleanups);
       listen(bookmarks.onImportBegan, importBegan, bookmarkCleanups);
       listen(bookmarks.onImportEnded, importEnded, bookmarkCleanups);
       const revision = importRevision;
-      ready = callExtensionApi(api, stateArea, "get", [importStateKey]).then(
-        (saved) => {
-          if (importRevision === revision) importing = saved[importStateKey] === true;
-        },
-        (error) => {
-          // 无法确认导入状态时保守跳过，避免误改用户批量导入的顺序。
-          if (importRevision === revision) importing = true;
-          logger.warn("[bookmarks:auto-top] 导入状态读取失败，暂停置顶", { error: error?.message });
-        },
-      );
+      ready = callExtensionApi(api, stateArea, "get", [importStateKey])
+        .then(
+          (saved) => {
+            if (importRevision === revision) importing = saved[importStateKey] === true;
+          },
+          (error) => {
+            // 无法确认导入状态时保守跳过，避免误改用户批量导入的顺序。
+            if (importRevision === revision) importing = true;
+            logger.warn("[bookmarks:auto-top] 导入状态读取失败，暂停置顶", { error: error?.message });
+          },
+        )
+        .then(() => {
+          if (!started || !attached || importRevision !== revision) return;
+          loadingImportState = false;
+          // 恢复状态后按到达顺序重放，导入末条不会被后到的结束事件误当成普通收藏。
+          for (const [kind, id, node] of importEvents.splice(0)) {
+            if (kind === "begin") importBegan();
+            else if (kind === "end") importEnded();
+            else if (kind === "move") cancelMoved(id);
+            else if (kind === "reorder") cancelReordered(id);
+            else if (kind === "remove") removed(id);
+            else created(id, node);
+          }
+        });
       logger.info("[bookmarks:auto-top] 已启用新网址一次置顶，保留后续手动排序");
     }
 

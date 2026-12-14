@@ -321,6 +321,22 @@
         click("#groupTabs [data-group-id]");
         checks.push("书签栏同级分区及文件夹双向拖动保留层级与同步墓碑");
         checks.push("本机双向移动只提示移动成功，无另一设备合并误报");
+        // 没有待办时重试应返回明确提示，不能把跳过当成完成移动。
+        document.getElementById("toastContainer").replaceChildren();
+        document.getElementById("bookmarkTransferStatus").classList.remove("hidden");
+        click("#btnRetryBookmarkTransfer");
+        await waitFor(
+          () => document.querySelector("#toastContainer .toast-warning")?.textContent.includes("没有待重试的移动"),
+          "无待办重试明确提示跳过",
+        );
+        if (
+          [...document.querySelectorAll("#toastContainer .toast-success")].some((node) =>
+            node.textContent.includes("已移动"),
+          )
+        )
+          throw new Error("跳过重试仍错误显示移动完成");
+        document.getElementById("bookmarkTransferStatus").classList.add("hidden");
+        checks.push("无待办重试显示跳过提示，避免误报移动成功");
       }
       {
         const nativeTree = await api.bookmarks.getTree();
@@ -510,11 +526,42 @@
             !Array.isArray(report.logs)
           )
             throw new Error("诊断文档结构或版本异常");
+          filename = null;
+          click("#btnExportMoveRecovery");
+          await waitFor(
+            () => filename?.startsWith("homepage-move-recovery-") && filename.endsWith(".html"),
+            "导出移动恢复文件",
+          );
+          const recovery = await downloaded.text();
+          if (
+            !recovery.includes("NETSCAPE-Bookmark-file-1") ||
+            !recovery.includes("https://example.invalid/right-to-left-program")
+          )
+            throw new Error("移动恢复文件缺少原始网址或标准书签结构");
+          const input = document.getElementById("importBookmarksHtmlInput");
+          const files = new DataTransfer();
+          files.items.add(new File([recovery], "move-recovery.html", { type: "text/html" }));
+          input.files = files.files;
+          const confirmImport = window.confirm;
+          try {
+            window.confirm = () => false;
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            await waitFor(
+              async () =>
+                Object.values((await stored()).nodes).some(
+                  (node) => node.url === "https://example.invalid/right-to-left-program",
+                ),
+              "通过设置导入恢复原始移动网址",
+            );
+          } finally {
+            window.confirm = confirmImport;
+          }
         } finally {
           URL.createObjectURL = createUrl;
           HTMLAnchorElement.prototype.click = anchorClick;
         }
         checks.push("同步队列显示与诊断导出完整入口");
+        checks.push("设置导出最近移动恢复文件，可作为标准书签导入");
       }
       // 点击遮罩触发真实关闭处理，不直接调用内部控制器。
       click("#modalOverlay");

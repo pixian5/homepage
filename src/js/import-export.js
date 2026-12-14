@@ -683,6 +683,11 @@ export function createImportExport(ctx, refreshSyncStatusLine) {
     $("btnImport").addEventListener("click", () => openImportModal());
     $("btnImportUrl").addEventListener("click", () => openImportUrlModal());
     $("btnBackupManage").addEventListener("click", () => openBackupModal());
+    const moveRecoveryButton = $("btnExportMoveRecovery");
+    if (moveRecoveryButton) {
+      moveRecoveryButton.hidden = !ctx.deps?.exportMoveRecovery;
+      moveRecoveryButton.addEventListener("click", () => ctx.deps?.exportMoveRecovery?.());
+    }
 
     // 导出为标准 Netscape 书签 HTML：Chrome/Firefox/Safari/Edge 可直接导入
     $("btnExportBookmarksHtml")?.addEventListener("click", async () => {

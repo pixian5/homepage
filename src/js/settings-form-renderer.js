@@ -30,6 +30,7 @@ var HomepageSettingsFormRenderer = (() => {
         <button id="btnBackupManage" class="icon-btn">${t("settings.action.backup")}</button>
         <button id="btnExportBookmarksHtml" class="icon-btn">${t("settings.bookmarks.exportHtml")}</button>
         <button id="btnImportBookmarksHtml" class="icon-btn">${t("settings.bookmarks.importHtml")}</button>
+        <button id="btnExportMoveRecovery" class="icon-btn">${t("browserBookmarks.exportRecovery")}</button>
         <button id="btnClearData" class="icon-btn danger strong-label">${t("settings.action.clearData")}</button>
         <button id="btnClearCards" class="icon-btn danger">${t("settings.action.clearCards")}</button>
         <button id="btnDedupeBookmarks" class="icon-btn">${t("settings.action.dedupeBookmarks")}</button>

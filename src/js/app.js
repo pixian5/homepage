@@ -1078,6 +1078,7 @@ async function init() {
       httpRestoreSnapshot,
       ensureDevicePairing,
       exportNetscapeBookmarksHtml,
+      exportMoveRecovery: getChromeApi()?.bookmarks ? () => exportBookmarkTransferRecovery() : null,
       parseNetscapeBookmarksHtml,
       bookmarksToHomepageData,
       ALL_BOOKMARKS_GROUP_ID,
@@ -1300,10 +1301,16 @@ async function init() {
       $("bookmarkTransferStatus").classList.remove("hidden");
     });
   $("btnRetryBookmarkTransfer").addEventListener("click", () => {
-    void bookmarkTransfer?.recover().catch((error) => {
-      console.warn("[bookmarks] 重试移动失败", error?.message);
-      toast(t("browserBookmarks.moveFailed"), "error");
-    });
+    void bookmarkTransfer
+      ?.recover()
+      .then(showBookmarkTransferResult)
+      .catch((error) => {
+        console.warn("[bookmarks] 重试移动失败", error?.message);
+        toast(t("browserBookmarks.moveFailed"), "error");
+      });
+  });
+  $("btnExportBookmarkTransfer").addEventListener("click", () => {
+    void exportBookmarkTransferRecovery();
   });
   $("btnCancelBookmarkTransfer").addEventListener("click", () => {
     void bookmarkTransfer
@@ -1408,6 +1415,29 @@ function render() {
   browserBookmarks?.renderActive();
 }
 
+function showBookmarkTransferResult(result) {
+  if (result?.ok && !result.skipped) toast(t("browserBookmarks.moved"));
+  else if (result?.skipped) toast(t("browserBookmarks.noPendingMove"), "warning");
+}
+
+async function exportBookmarkTransferRecovery() {
+  try {
+    if (!bookmarkTransfer) throw new Error("unavailable");
+    const recovery = await bookmarkTransfer.exportRecovery();
+    const blob = new Blob([recovery], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `homepage-move-recovery-${Date.now()}.html`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(t("browserBookmarks.recoveryExported"));
+  } catch (error) {
+    console.warn("[bookmarks] 导出移动恢复文件失败", error?.message);
+    toast(t("browserBookmarks.moveFailed"), "error");
+  }
+}
+
 async function moveBookmarkAcross(request) {
   try {
     if (!bookmarkTransfer) throw new Error("unavailable");
@@ -1421,7 +1451,7 @@ async function moveBookmarkAcross(request) {
     toast(t("browserBookmarks.moveFailed"), t("browserBookmarks.retryMove"), () => {
       void bookmarkTransfer
         ?.recover()
-        .then(() => toast(t("browserBookmarks.moved")))
+        .then(showBookmarkTransferResult)
         .catch(() => toast(t("browserBookmarks.moveFailed"), "error"));
     });
     await reloadFromStorage();

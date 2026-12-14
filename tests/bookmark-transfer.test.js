@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { parseNetscapeBookmarksHtml } from "../src/js/bookmark-html.js";
 import { createBookmarkTransfer } from "../src/js/bookmark-transfer.js";
-import { defaultData } from "../src/js/storage.js";
+import { defaultData, loadDataFromArea, saveData } from "../src/js/storage.js";
 
 function fixture() {
   let homepage = defaultData();
@@ -50,10 +51,17 @@ function fixture() {
     failRead: false,
     changes: 0,
     beforeSave: null,
+    beforeRemove: null,
+    failCreateAfterInsertAt: 0,
+    homeReads: 0,
+    treeReads: 0,
+    afterReadHome: null,
+    afterSave: null,
   };
   const find = (id, node = native) =>
     node.id === id ? node : node.children?.map((child) => find(id, child)).find(Boolean);
   let nextId = 100;
+  const removedListeners = new Set();
   const api = {
     runtime: {},
     storage: {
@@ -72,7 +80,12 @@ function fixture() {
       },
     },
     bookmarks: {
+      onRemoved: {
+        addListener: (listener) => removedListeners.add(listener),
+        removeListener: (listener) => removedListeners.delete(listener),
+      },
       getTree(callback) {
+        state.treeReads++;
         if (state.failRead) throw new Error("read unavailable");
         callback([structuredClone(native)]);
       },
@@ -81,6 +94,12 @@ function fixture() {
         const node = find(id);
         if (!node) throw new Error("missing");
         callback([structuredClone(node)]);
+      },
+      getChildren(id, callback) {
+        if (state.failRead) throw new Error("read unavailable");
+        const parent = find(id);
+        if (!parent) throw new Error("parent missing");
+        callback(structuredClone(parent.children || []));
       },
       create(details, callback) {
         state.creates++;
@@ -91,14 +110,23 @@ function fixture() {
         if (!node.url) node.children = [];
         parent.children ||= [];
         parent.children.splice(details.index ?? parent.children.length, 0, node);
+        if (state.creates === state.failCreateAfterInsertAt) return Promise.reject(new Error("create response lost"));
+        callback(structuredClone(node));
+      },
+      update(id, changes, callback) {
+        const node = find(id);
+        if (!node) throw new Error("missing");
+        Object.assign(node, changes);
         callback(structuredClone(node));
       },
       remove(id, callback) {
+        void state.beforeRemove?.(id);
         if (state.failRemove) throw new Error("remove failed");
         const node = find(id);
         if (!node || node.children?.length) throw new Error("nonempty or missing");
         const parent = find(node.parentId);
         parent.children = parent.children.filter((child) => child.id !== id);
+        for (const listener of removedListeners) listener(id, { parentId: node.parentId, node: structuredClone(node) });
         callback();
       },
       removeTree(id, callback) {
@@ -112,12 +140,18 @@ function fixture() {
   const options = {
     api,
     logger: { info() {}, warn() {} },
-    loadHomepage: async () => structuredClone(homepage),
+    loadHomepage: async () => {
+      state.homeReads++;
+      const result = structuredClone(homepage);
+      await state.afterReadHome?.(homepage, state.homeReads);
+      return result;
+    },
     saveHomepage: async (next, _sync, saveOptions) => {
       await state.beforeSave?.(homepage);
       saveOptions.validateLatest?.(homepage);
       if (state.failHomeSave) return "write failed";
       homepage = structuredClone(next);
+      await state.afterSave?.(homepage);
       return null;
     },
     getDeviceId: async () => "dev_transfer_test",
@@ -169,16 +203,78 @@ test("目标保存失败保留浏览器来源，重试复用目标编号避免�
   assert.equal(find("native_folder"), undefined);
 });
 
-test("浏览器部分创建失败后重建控制器恢复，不重复创建已完成文件夹", async () => {
+test("浏览器创建失败且结果无法确认时保留已创建目录和来源，不盲目重建", async () => {
   const { controller, state, find, homepage, options } = fixture();
   state.failCreateAt = 2;
   await assert.rejects(controller.move({ direction: "to_browser", id: "home", targetId: "1" }), /create failed/);
   assert.ok(homepage().nodes.home);
   assert.equal(find("1").children.filter((node) => node.title === "默认").length, 1);
   state.failCreateAt = 0;
-  await createBookmarkTransfer(options).recover();
-  assert.equal(homepage().nodes.home, undefined);
+  await assert.rejects(createBookmarkTransfer(options).recover(), /creation_unconfirmed/);
+  // 创建没有可确认的编号或唯一标记时保留来源，由用户保留现有副本后重新移动。
+  await controller.cancel();
+  await controller.move({ direction: "to_browser", id: "home_link", targetId: "1" });
+  assert.equal(homepage().nodes.home_link, undefined);
   assert.equal(find("1").children.filter((node) => node.title === "默认").length, 1);
+});
+
+test("创建成功但编号持久化前中断时重建控制器按唯一标记复用", async () => {
+  const context = fixture();
+  const set = context.api.storage.local.set;
+  let writes = 0;
+  context.api.storage.local.set = (values, callback) => {
+    if (values.homepage_bookmark_transfer && ++writes === 3)
+      return Promise.reject(new Error("interrupted before mapping"));
+    return set(values, callback);
+  };
+  await assert.rejects(context.controller.move({ direction: "to_browser", id: "home", targetId: "1" }));
+  assert.ok(context.storage.homepage_bookmark_transfer.pendingCreate);
+  assert.equal(context.find("1").children.filter((node) => node.title.startsWith("【首页移动:")).length, 1);
+  await createBookmarkTransfer(context.options).recover();
+  assert.equal(context.find("1").children.filter((node) => node.title === "默认").length, 1);
+  assert.equal(context.state.creates, 2, "仅各创建一次目录和网址");
+});
+
+test("本程序来源在等待删除期间被移到其它目录时保留用户移动", async () => {
+  const { controller, state, homepage, storage } = fixture();
+  state.beforeSave = async (data) => {
+    data.groups[0].nodes.push("home_link");
+    data.nodes.home.children = [];
+  };
+  await assert.rejects(controller.move({ direction: "to_browser", id: "home_link", targetId: "1" }), /source_changed/);
+  assert.ok(homepage().nodes.home_link);
+  assert.ok(homepage().groups[0].nodes.includes("home_link"));
+  assert.ok(storage.homepage_bookmark_transfer);
+});
+
+test("恢复材料写入失败时不清除待办，不报告成功", async () => {
+  const { controller, api, storage, state } = fixture();
+  const set = api.storage.local.set;
+  api.storage.local.set = (values, callback) => {
+    if (values.homepage_bookmark_transfer_last_completed) return Promise.reject(new Error("archive unavailable"));
+    return set(values, callback);
+  };
+  await assert.rejects(controller.move({ direction: "to_browser", id: "home", targetId: "1" }), /archive unavailable/);
+  assert.ok(storage.homepage_bookmark_transfer);
+  assert.equal(state.changes, 0);
+  api.storage.local.set = set;
+  await controller.recover();
+  assert.equal(state.changes, 1);
+});
+
+test("浏览器目标创建成功但响应丢失时恢复识别唯一临时标记，不重复创建", async () => {
+  const context = fixture();
+  const { controller, state, find, homepage } = context;
+  state.failCreateAfterInsertAt = 1;
+  await assert.rejects(controller.move({ direction: "to_browser", id: "home", targetId: "1" }), /create response lost/);
+  assert.ok(homepage().nodes.home, "未确认目标前保留主页来源");
+  assert.equal(find("1").children.filter((node) => node.title.startsWith("【首页移动:")).length, 1);
+
+  state.failCreateAfterInsertAt = 0;
+  await createBookmarkTransfer(context.options).recover();
+  assert.equal(find("1").children.filter((node) => node.title === "默认").length, 1);
+  assert.equal(find("1").children.filter((node) => node.title.startsWith("【首页移动:")).length, 0);
+  assert.equal(homepage().nodes.home, undefined);
 });
 
 test("删除浏览器来源失败时保留已保存目标，重试完成剩余移除", async () => {
@@ -227,14 +323,14 @@ test("浏览器来源读取失败不当作已删除，系统目录与不安全�
   assert.ok(find("native_folder"));
 });
 
-test("新建目录后日志保存失败，仅移除空目录，期间新增的浏览器内容保留", async () => {
+test("目录创建后移动记录写入失败时来源与标记目录保留，重试检测并发内容", async () => {
   const context = fixture();
   const originalSet = context.api.storage.local.set;
   let journalWrites = 0;
   context.api.storage.local.set = (values, callback) => {
     if (values.homepage_bookmark_transfer) journalWrites++;
-    if (journalWrites === 2) {
-      const created = context.find("1").children.find((node) => node.title === "默认");
+    if (journalWrites === 3) {
+      const created = context.find("1").children.find((node) => node.title.startsWith("【首页移动:"));
       created.children.push({
         id: "concurrent_native",
         parentId: created.id,
@@ -248,4 +344,233 @@ test("新建目录后日志保存失败，仅移除空目录，期间新增的�
   await assert.rejects(context.controller.move({ direction: "to_browser", id: "home", targetId: "1" }));
   assert.ok(context.homepage().nodes.home);
   assert.ok(context.find("concurrent_native"));
+  assert.ok(context.storage.homepage_bookmark_transfer);
+  await assert.rejects(createBookmarkTransfer(context.options).recover(), /target_changed/);
+  assert.ok(context.homepage().nodes.home, "发现目标被并发修改后保留原始主页来源");
+});
+
+test("首页来源移除后浏览器目标被删时不报告成功，关闭普通备份仍有恢复文件", async () => {
+  const { controller, state, find, homepage, storage } = fixture();
+  homepage().settings.maxBackups = 0;
+  state.afterSave = async () => {
+    find("1").children = find("1").children.filter((node) => node.title !== "默认");
+  };
+  await assert.rejects(controller.move({ direction: "to_browser", id: "home", targetId: "1" }));
+  assert.ok(storage.homepage_bookmark_transfer, "最终核验失败保留恢复记录");
+  assert.equal(state.changes, 0, "未通过最终核验不能报告完成");
+  assert.equal(homepage().backups.length, 0);
+  const html = await controller.exportRecovery();
+  assert.ok(html.includes("https://example.invalid/home"));
+  const restored = parseNetscapeBookmarksHtml(html);
+  assert.ok(JSON.stringify(restored).includes("https://example.invalid/home"));
+  await controller.cancel();
+  assert.equal(storage.homepage_bookmark_transfer, undefined);
+  assert.ok(Object.keys(storage).some((key) => key.startsWith("homepage_bookmark_transfer_recovery_")));
+  assert.ok((await controller.exportRecovery()).includes("https://example.invalid/home"));
+});
+
+test("浏览器来源最终移除期间首页目标被删时保留恢复材料并拒绝成功", async () => {
+  const { controller, state, homepage, storage, find } = fixture();
+  homepage().settings.maxBackups = 0;
+  state.beforeRemove = (id) => {
+    if (id !== "native_folder") return;
+    const target = Object.values(homepage().nodes).find((node) => node.title === "大模型");
+    delete homepage().nodes[target.id];
+    homepage().nodes.home.children = [];
+  };
+  await assert.rejects(controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }));
+  assert.equal(find("native_folder"), undefined);
+  assert.ok(storage.homepage_bookmark_transfer);
+  assert.equal(state.changes, 0);
+  assert.ok((await controller.exportRecovery()).includes("https://example.invalid/native"));
+});
+
+test("浏览器来源移除前发生内容变更时保留新内容和原始目标", async () => {
+  const { controller, state, find, homepage, storage } = fixture();
+  state.afterSave = async () => {
+    find("native_link").url = "https://example.invalid/edited";
+  };
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /source_changed/,
+  );
+  assert.equal(find("native_link").url, "https://example.invalid/edited");
+  assert.ok(Object.values(homepage().nodes).some((node) => node.url === "https://example.invalid/native"));
+  assert.ok(storage.homepage_bookmark_transfer);
+});
+
+test("浏览器最终删除与编辑交错时记录删除事件里的新内容，重启后仍能导出", async () => {
+  const context = fixture();
+  const { controller, state, find, storage } = context;
+  state.beforeRemove = (id) => {
+    if (id === "native_link") find(id).url = "https://example.invalid/edited-at-remove";
+  };
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /source_changed/,
+  );
+  assert.equal(storage.homepage_bookmark_transfer.changedSources[0].url, "https://example.invalid/edited-at-remove");
+  const rebuilt = createBookmarkTransfer(context.options);
+  await assert.rejects(rebuilt.recover(), /source_changed/);
+  const html = await rebuilt.exportRecovery();
+  assert.ok(html.includes("https://example.invalid/edited-at-remove"));
+  assert.ok(html.includes("https://example.invalid/native"));
+  assert.equal(state.changes, 0);
+});
+
+test("移除子节点期间来源父目录被改名时保留父目录并提示核对", async () => {
+  const { controller, state, find, storage } = fixture();
+  state.beforeRemove = (id) => {
+    if (id !== "native_nested") return;
+    const node = find("native_folder");
+    node.title = "用户改名的来源";
+  };
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /source_changed/,
+  );
+  assert.equal(find("native_folder").title, "用户改名的来源");
+  assert.ok(storage.homepage_bookmark_transfer);
+});
+
+test("最近一次成功移动的独立恢复文件在普通备份关闭时仍可导出", async () => {
+  const { controller, homepage, storage } = fixture();
+  homepage().settings.maxBackups = 0;
+  await controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" });
+  assert.equal(homepage().backups.length, 0);
+  assert.ok(storage.homepage_bookmark_transfer_last_completed);
+  assert.ok((await controller.exportRecovery()).includes("https://example.invalid/native"));
+});
+
+test("首页目标被移出指定目录时不能删除浏览器来源", async () => {
+  const { controller, state, find, homepage } = fixture();
+  state.afterSave = async (data) => {
+    data.groups[0].nodes.push(...data.nodes.home.children);
+    data.nodes.home.children = [];
+  };
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /target_changed/,
+  );
+  assert.ok(find("native_folder"));
+  assert.ok(Object.values(homepage().nodes).some((node) => node.title === "大模型"));
+});
+
+test("两个控制器同时恢复仅完成一次，第二次明确跳过且不重复建目标", async () => {
+  const context = fixture();
+  context.state.failHomeSave = true;
+  await assert.rejects(context.controller.move({ direction: "to_browser", id: "home", targetId: "1" }));
+  context.state.failHomeSave = false;
+  const results = await Promise.all([
+    createBookmarkTransfer(context.options).recover(),
+    createBookmarkTransfer(context.options).recover(),
+  ]);
+  assert.equal(results.filter((result) => result.skipped).length, 1);
+  assert.equal(context.state.changes, 1);
+  assert.equal(context.find("1").children.filter((node) => node.title === "默认").length, 1);
+});
+
+test("没有待办时恢复明确返回跳过", async () => {
+  const { controller, state } = fixture();
+  assert.deepEqual(await controller.recover(), { ok: true, skipped: true });
+  assert.equal(state.changes, 0);
+});
+
+test("用户有意保存的相同网址按各自编号保留，创建恢复不按网址合并", async () => {
+  const { controller, homepage, find } = fixture();
+  homepage().nodes.same = { ...homepage().nodes.home_link, id: "same" };
+  homepage().nodes.home.children.push("same");
+  await controller.move({ direction: "to_browser", id: "home", targetId: "1" });
+  const target = find("1").children.find((node) => node.title === "默认");
+  assert.equal(target.children.length, 2);
+  assert.equal(target.children[0].url, target.children[1].url);
+  assert.notEqual(target.children[0].id, target.children[1].id);
+});
+
+test("权限中途撤销时保留未完成记录，恢复权限后可继续", async () => {
+  const { controller, state, homepage, storage, find } = fixture();
+  state.afterSave = async () => {
+    state.failRead = true;
+  };
+  await assert.rejects(controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }));
+  assert.ok(storage.homepage_bookmark_transfer);
+  assert.ok(find("native_folder"));
+  assert.ok(Object.values(homepage().nodes).some((node) => node.title === "大模型"));
+  state.failRead = false;
+  state.afterSave = null;
+  await controller.recover();
+  assert.equal(find("native_folder"), undefined);
+});
+
+test("移除大目录来源只读取一次整树，逐项核对采用直属子项", async () => {
+  const { controller, state, find } = fixture();
+  find("native_folder").children = Array.from({ length: 100 }, (_, index) => ({
+    id: `large_${index}`,
+    parentId: "native_folder",
+    title: `网址${index}`,
+    url: `https://example.invalid/${index}`,
+  }));
+  await controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" });
+  assert.equal(state.treeReads, 1);
+});
+
+test("两种跨区移动通过实际存储合并入口保存位置和墓碑", async () => {
+  const previousApi = globalThis.chrome;
+  try {
+    for (const direction of ["to_homepage", "to_browser"]) {
+      const context = fixture();
+      context.storage.homepage_data = structuredClone(context.homepage());
+      globalThis.chrome = context.api;
+      const controller = createBookmarkTransfer({
+        ...context.options,
+        loadHomepage: loadDataFromArea,
+        saveHomepage: saveData,
+      });
+      const result = await controller.move({
+        direction,
+        id: direction === "to_homepage" ? "native_folder" : "home",
+        targetId: direction === "to_homepage" ? "home" : "1",
+      });
+      assert.equal(result.ok, true);
+      const data = await loadDataFromArea();
+      if (direction === "to_browser") {
+        assert.equal(data.nodes.home, undefined);
+        assert.ok(data._syncMeta.nodeTombstones.home_link);
+      } else {
+        assert.equal(context.find("native_folder"), undefined);
+        assert.ok(Object.values(data.nodes).some((node) => node.url === "https://example.invalid/native"));
+      }
+      assert.equal(context.storage.homepage_bookmark_transfer, undefined);
+    }
+  } finally {
+    globalThis.chrome = previousApi;
+  }
+});
+
+test("实际存储保存删除来源期间目标消失时保留原始恢复内容", async () => {
+  const previousApi = globalThis.chrome;
+  const context = fixture();
+  context.homepage().settings.maxBackups = 0;
+  context.storage.homepage_data = structuredClone(context.homepage());
+  globalThis.chrome = context.api;
+  const set = context.api.storage.local.set;
+  context.api.storage.local.set = (values, callback) => {
+    if (values.homepage_data && !values.homepage_data.nodes.home) {
+      context.find("1").children = context.find("1").children.filter((node) => node.title !== "默认");
+    }
+    set(values, callback);
+  };
+  try {
+    const controller = createBookmarkTransfer({
+      ...context.options,
+      loadHomepage: loadDataFromArea,
+      saveHomepage: saveData,
+    });
+    await assert.rejects(controller.move({ direction: "to_browser", id: "home", targetId: "1" }));
+    assert.ok(context.storage.homepage_bookmark_transfer);
+    assert.ok((await controller.exportRecovery()).includes("https://example.invalid/home"));
+    assert.equal(context.state.changes, 0);
+  } finally {
+    globalThis.chrome = previousApi;
+  }
 });

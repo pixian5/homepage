@@ -74,6 +74,8 @@ var HomepageBrowserBookmarks = (() => {
       if (retryMove) retryMove.textContent = t("browserBookmarks.retryMove");
       const cancelMove = doc.getElementById?.("btnCancelBookmarkTransfer");
       if (cancelMove) cancelMove.textContent = t("browserBookmarks.keepCopies");
+      const exportMove = doc.getElementById?.("btnExportBookmarkTransfer");
+      if (exportMove) exportMove.textContent = t("browserBookmarks.exportRecovery");
     }
 
     function renderNodes(nodes, parent) {

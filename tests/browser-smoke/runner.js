@@ -983,7 +983,7 @@
         const smokeTab = await api.tabs.getCurrent();
         if (smokeTab?.id == null) throw new Error("无法取得并发拖拽冒烟标签页");
         await api.tabs.update(smokeTab.id, { active: true });
-        await waitFor(() => document.visibilityState === "visible", "激活并发拖拽冒烟标签页");
+        await waitFor(async () => (await api.tabs.get(smokeTab.id)).active, "激活并发拖拽冒烟标签页");
         const frames = [];
         const loadFrame = async (frame, role) => {
           await new Promise((resolve, reject) => {

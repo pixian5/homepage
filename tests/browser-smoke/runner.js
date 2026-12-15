@@ -410,6 +410,51 @@
           throw new Error("跳过重试仍错误显示移动完成");
         document.getElementById("bookmarkTransferStatus").classList.add("hidden");
         checks.push("无待办重试显示跳过提示，避免误报移动成功");
+        // 注入未确认创建的持久记录，实际点击保留按钮，核对数量和用户标题。
+        const transferId = crypto.randomUUID();
+        const markerTitle = `【首页移动:${transferId}:one】保留测试`;
+        const marked = await api.bookmarks.create({
+          parentId: bar.id,
+          title: markerTitle,
+          url: "https://example.invalid/marker",
+        });
+        try {
+          await api.storage.local.set({
+            homepage_bookmark_transfer: {
+              id: transferId,
+              schemaVersion: 3,
+              direction: "to_browser",
+              targetId: bar.id,
+              pendingCreate: { sourceId: "one", parentId: bar.id, marker: markerTitle },
+            },
+            ["homepage_bookmark_transfer_payload_" + transferId]: {
+              source: { id: "one", type: "item", title: "保留测试", url: marked.url },
+            },
+          });
+          document.getElementById("toastContainer").replaceChildren();
+          document.getElementById("bookmarkTransferStatus").classList.remove("hidden");
+          click("#btnCancelBookmarkTransfer");
+          await waitFor(
+            () => document.querySelector("#toastContainer .toast-warning")?.textContent.includes("1 项带临时标记"),
+            "保留副本显示临时标记数量",
+          );
+          if ((await api.bookmarks.get(marked.id))[0].title !== markerTitle) throw new Error("保留副本时误改书签");
+          if (config.captureMarker) {
+            // 只在测试扩展页处于活动状态时捕获，等待提示入场动画完成。
+            const tab = await api.tabs.getCurrent();
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            if (!(await api.tabs.get(tab.id)).active) throw new Error("测试页未激活");
+            const png = await api.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+            const response = await fetch(config.reportUrl + "/marker.png", {
+              method: "POST",
+              body: Uint8Array.from(atob(png.split(",")[1]), (char) => char.charCodeAt(0)),
+            });
+            if (!response.ok) throw new Error("保存截图失败");
+          }
+          checks.push("保留副本提示临时标记数量且不改写标题");
+        } finally {
+          await api.bookmarks.remove(marked.id);
+        }
       }
       {
         const nativeTree = await api.bookmarks.getTree();
@@ -1409,7 +1454,7 @@
           frame.style.top = "0px";
           frame.style.width = "1000px";
           await loadFrame(frame, "layout");
-          for (const width of [1680, 1280, 900, 720, 375]) {
+          for (const width of [1680, 1280, 900, 772, 720, 375]) {
             frame.style.width = width + "px";
             const grid = frame.contentDocument.getElementById("grid");
             try {
@@ -1436,6 +1481,15 @@
               "浏览器书签区域可见",
             );
             const homepageBookmarks = frame.contentDocument.querySelector(".homepage-bookmarks");
+            for (const button of frame.contentDocument.querySelectorAll(".toolbar .icon-btn")) {
+              if (!button.clientWidth) continue;
+              if (
+                button.scrollHeight > button.clientHeight + 1 ||
+                button.scrollWidth > button.clientWidth + 1 ||
+                button.getBoundingClientRect().right > width + 1
+              )
+                throw new Error(`宽度 ${width} 工具栏按钮文字溢出 ${button.id}`);
+            }
             const browserBookmarks = frame.contentDocument.getElementById("browserBookmarks");
             const addGroup = frame.contentDocument.getElementById("btnAddGroup");
             if (
@@ -1478,7 +1532,7 @@
               throw new Error(error.message + " " + JSON.stringify(metrics));
             }
           }
-          checks.push("五种窗口宽度与大字号固定八列右侧完整显示");
+          checks.push("六种窗口宽度下工具栏文字与大字号固定八列右侧完整显示");
           checks.push("浏览器书签在全部本程序分组和新增入口之后");
           if (api.tabs?.setZoom) {
             const currentTab = await api.tabs.getCurrent();

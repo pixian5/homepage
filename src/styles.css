@@ -248,6 +248,30 @@ body {
   gap: 8px;
 }
 
+/* 桌面窗口变窄时让搜索区域向左让位，避免按钮文字被挤成多行。 */
+.toolbar .icon-btn {
+  white-space: nowrap;
+}
+@media (min-width: 769px) and (max-width: 1100px) {
+  .top-actions {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .top-search {
+    grid-column: 1;
+    max-width: 100%;
+    justify-self: end;
+  }
+  .top-search input {
+    min-width: 0;
+  }
+  .toolbar {
+    grid-column: 2;
+  }
+  .toolbar .icon-btn {
+    padding-inline: 6px;
+  }
+}
+
 .icon-btn {
   border: 1px solid var(--control-border, rgba(255, 255, 255, 0.1));
   background: var(--control-bg, rgba(18, 22, 30, 0.8));

@@ -1400,7 +1400,13 @@ async function init() {
   $("btnCancelBookmarkTransfer").addEventListener("click", () => {
     void bookmarkTransfer
       ?.cancel()
-      .then(() => $("bookmarkTransferStatus").classList.add("hidden"))
+      .then(({ skipped, markerCount }) => {
+        $("bookmarkTransferStatus").classList.add("hidden");
+        if (skipped) toast(t("browserBookmarks.noPendingMove"), "warning");
+        else if (markerCount === null) toast(t("browserBookmarks.markersUnknown"), "warning");
+        else if (markerCount > 0) toast(t("browserBookmarks.markersLeft", { count: markerCount }), "warning");
+        else toast(t("browserBookmarks.copiesKept"));
+      })
       .catch((error) => {
         console.warn("[bookmarks] 保留副本操作失败", error?.message);
         toast(t("browserBookmarks.moveFailed"), "error");

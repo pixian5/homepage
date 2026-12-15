@@ -200,19 +200,23 @@ var HomepageBookmarkTransfer = (() => {
       }
       if (nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...latest, children: [] }))
         throw new Error("source_changed");
-      const expectedIds = new Set((source.children || []).map((child) => child.id));
-      if ((latest.children || []).some((child) => !expectedIds.has(child.id))) throw new Error("source_changed");
-      for (const child of source.children || []) {
-        const present = latest.children?.some((entry) => entry.id === child.id);
-        if (present) await removeNativeSource(child, journal);
+      // 网址核对后可直接移除。目录递归期间可能变化，删除前仍需重读检查。
+      if (!source.url) {
+        const children = source.children || [];
+        const expectedIds = new Set(children.map((child) => child.id));
+        const presentIds = new Set((latest.children || []).map((child) => child.id));
+        for (const id of presentIds) if (!expectedIds.has(id)) throw new Error("source_changed");
+        for (const child of children) {
+          if (presentIds.has(child.id)) await removeNativeSource(child, journal);
+        }
+        const beforeRemove = await readNativeChild(source);
+        if (!beforeRemove) return;
+        if (
+          beforeRemove.children?.length ||
+          nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...beforeRemove, children: [] })
+        )
+          throw new Error("source_changed");
       }
-      const beforeRemove = await readNativeChild(source);
-      if (!beforeRemove) return;
-      if (
-        beforeRemove.children?.length ||
-        nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...beforeRemove, children: [] })
-      )
-        throw new Error("source_changed");
       // 文件夹只在空目录时移除，移动期间新增的内容会让浏览器拒绝删除。
       const removedEvent = api.bookmarks.onRemoved;
       if (!removedEvent?.addListener) throw new Error("removal_verification_unavailable");
@@ -530,17 +534,38 @@ var HomepageBookmarkTransfer = (() => {
         const journal = await readJournal();
         return journal ? finish(journal) : { ok: true, skipped: true };
       });
+    async function countRemainingMarkers(journal) {
+      if (journal.direction !== "to_browser") return 0;
+      try {
+        // 只读核对本次移动前缀，包含移到其他目录的副本。绝不按标题改写用户内容。
+        const prefix = `【首页移动:${journal.id}:`;
+        const nodes = [...(await call("getTree", []))];
+        let count = 0;
+        while (nodes.length) {
+          const node = nodes.pop();
+          if (node.title?.startsWith(prefix)) count++;
+          for (const child of node.children || []) nodes.push(child);
+        }
+        return count;
+      } catch (error) {
+        // 权限撤销时仍可保存恢复材料，不能把读取失败显示成零个标记。
+        logger.warn("[bookmarks] 无法统计残留移动标记", { transferId: journal.id, reason: error?.message });
+        return null;
+      }
+    }
+
     const cancel = () =>
       serialized(async () => {
         const journal = await readJournal();
         if (!journal) return { ok: true, skipped: true };
         await archiveRecovery(journal, "keep_current_copies");
+        const markerCount = await countRemainingMarkers(journal);
         await clearJournal(journal);
         logger.info("[bookmarks] 用户保留原始书签，清除未完成移动记录", {
           direction: journal.direction,
           transferId: journal.id,
         });
-        return { ok: true, retainedCopies: true };
+        return { ok: true, retainedCopies: true, markerCount };
       });
     const exportRecovery = async () => {
       const saved = await callExtensionApi(api, area, "get", [null]);

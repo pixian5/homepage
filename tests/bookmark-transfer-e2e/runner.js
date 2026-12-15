@@ -20,7 +20,21 @@
     }
     if (!claim?.claimed) return;
     const { createBookmarkTransfer } = await import(api.runtime.getURL("js/bookmark-transfer.js"));
-    const { loadData } = await import(api.runtime.getURL("js/storage.js"));
+    const { loadData, saveData } = await import(api.runtime.getURL("js/storage.js"));
+    // 删除事件可能早于接口返回。只累计接口返回后额外等待的时间，避免重复计时。
+    const removals = new Map();
+    function recordRemoval(id, field) {
+      if (!statistics) return;
+      const timing = removals.get(id) || {};
+      timing[field] = performance.now();
+      if (timing.response !== undefined && timing.receipt !== undefined) {
+        statistics.receiptWaitMs += Math.max(0, timing.receipt - timing.response);
+        statistics.receipts++;
+        removals.delete(id);
+      } else removals.set(id, timing);
+    }
+    api.bookmarks.onRemoved.addListener((id) => recordRemoval(id, "receipt"));
+    const timings = ["createMs", "restoreTitleMs", "journalMs", "readMs", "removeMs", "receiptWaitMs", "saveHomeMs"];
     let statistics = null;
     const bytes = (value) => new TextEncoder().encode(JSON.stringify(value) || "").byteLength;
     // 同时兼容回调与 Promise（异步结果），同一次调用只统计成功响应一次。
@@ -46,11 +60,18 @@
       };
     }
     for (const name of ["getTree", "getSubTree", "getChildren", "get", "create", "update", "remove"]) {
-      instrument(api.bookmarks, name, (state, _args, result, elapsed) => {
+      instrument(api.bookmarks, name, (state, args, result, elapsed) => {
         state.api[name] = (state.api[name] || 0) + 1;
         if (name === "create") state.createMs += elapsed;
         if (name === "update") state.restoreTitleMs += elapsed;
-        if (name.startsWith("get")) state.readBytes += bytes(result);
+        if (name === "remove") {
+          state.removeMs += elapsed;
+          recordRemoval(args[0], "response");
+        }
+        if (name.startsWith("get")) {
+          state.readMs += elapsed;
+          state.readBytes += bytes(result);
+        }
       });
     }
     instrument(api.storage.local, "set", (state, args, _result, elapsed) => {
@@ -97,7 +118,15 @@
           };
         }
         await api.storage.local.set({ homepage_data: data });
-        const transfer = createBookmarkTransfer({ api });
+        const transfer = createBookmarkTransfer({
+          api,
+          async saveHomepage(...args) {
+            const started = performance.now();
+            const result = await saveData(...args);
+            statistics.saveHomeMs += performance.now() - started;
+            return result;
+          },
+        });
         for (const direction of ["to_browser", "to_homepage"]) {
           const native =
             direction === "to_homepage"
@@ -107,9 +136,8 @@
             round,
             count,
             direction,
-            createMs: 0,
-            restoreTitleMs: 0,
-            journalMs: 0,
+            ...Object.fromEntries(timings.map((key) => [key, 0])),
+            receipts: 0,
             journalWrites: 0,
             api: {},
             readBytes: 0,
@@ -127,7 +155,7 @@
           statistics.elapsedMs = Math.round(performance.now() - started);
           const result = statistics;
           statistics = null;
-          for (const field of ["createMs", "restoreTitleMs", "journalMs"]) result[field] = Math.round(result[field]);
+          for (const field of timings) result[field] = Math.round(result[field]);
           measurements.push(result);
           check(result.payloadWrites === 1, "不变的原始快照被重复写入");
           check(result.maxHeaderBytes < 2000, "待办头部随目录内容增长");
@@ -152,6 +180,8 @@
             check(!saved.nodes[folder.id] && saved._syncMeta.nodeTombstones?.[folder.id], "移出后来源或墓碑异常");
           } else {
             check(result.journalWrites === 2, "移回进度写入次数异常");
+            check(result.receipts === count + 1 && !removals.size, "删除回执统计不完整");
+            check(result.api.get === (config.baseline ? 2 * count : count) + 2, "移回逐项读取次数异常");
             const restored = Object.values(saved.nodes).find((node) => node.title === folder.title);
             check(
               restored?.children.length === count &&
@@ -173,15 +203,7 @@
         const samples = measurements.filter((item) => item.count === count && item.direction === direction);
         check(samples.length === rounds, "往返测量样本不足");
         const summary = { count, direction, rounds };
-        for (const field of [
-          "elapsedMs",
-          "createMs",
-          "restoreTitleMs",
-          "journalMs",
-          "journalWrites",
-          "storageWrites",
-          "journalBytes",
-        ]) {
+        for (const field of ["elapsedMs", ...timings, "journalWrites", "storageWrites", "journalBytes"]) {
           const sorted = samples.map((sample) => sample[field]).sort((a, b) => a - b);
           summary[field] = sorted[Math.floor(rounds / 2)];
         }
@@ -242,7 +264,14 @@
     checks.push("千条目录真实创建响应丢失后重建恢复");
     await fetch(config.reportUrl, {
       method: "POST",
-      body: JSON.stringify({ browser: config.browser, checks, measurements, medians, failure: null }),
+      body: JSON.stringify({
+        browser: config.browser,
+        baseline: config.baseline,
+        checks,
+        measurements,
+        medians,
+        failure: null,
+      }),
     });
   } catch (error) {
     await fetch(config.reportUrl, {

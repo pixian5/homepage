@@ -73,8 +73,15 @@ export async function stopBrowser(child) {
     if (child.exitCode !== null || child.signalCode) return;
     // Windows（视窗系统）按本次启动的根 PID（进程编号）结束进程树，保留其它用户浏览器。
     try {
-      execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 15000,
+      });
     } catch {
+      // 进程树退出和系统命令返回可能交错，先等待退出事件再决定是否补发信号。
+      await delay(250);
+      if (child.exitCode !== null || child.signalCode) return;
       await stopSyncServer(child);
     }
     return;

@@ -55,6 +55,7 @@ function fixture() {
     failCreateAfterInsertAt: 0,
     homeReads: 0,
     treeReads: 0,
+    itemReads: 0,
     afterReadHome: null,
     afterSave: null,
   };
@@ -81,6 +82,7 @@ function fixture() {
     },
     bookmarks: {
       get(id, callback) {
+        state.itemReads++;
         if (state.failRead) throw new Error("read unavailable");
         const node = find(id);
         if (!node) throw new Error("missing");
@@ -302,6 +304,32 @@ for (const id of ["link_12", "link_31", "link_63", "link_69"]) {
     context.verify();
   });
 }
+
+test("主动保留副本时只统计本次移动的标记，原样保留改名和重复项", async () => {
+  const context = largeFixture();
+  context.state.failCreateAfterInsertAt = 17;
+  await assert.rejects(context.start(), /response lost/);
+  const links = context.find("1").children.at(-1).children;
+  links[0].title = "用户改名";
+  links.push({ ...links[1], id: "duplicate" }, { ...links[2], id: "other", title: "【首页移动:other:abc】其他任务" });
+  const snapshot = structuredClone(links);
+  const result = await createBookmarkTransfer(context.options).cancel();
+  assert.equal(result.markerCount, 16);
+  assert.deepEqual(links, snapshot);
+  assert.equal(context.storage.homepage_bookmark_transfer, undefined);
+  assert.equal(context.homepage().nodes.home.children.length, 70);
+  assert.ok((await context.controller.exportRecovery()).includes("https://example.invalid/home"));
+});
+
+test("无法读取临时标记时仍可保留副本，报告未知且保留恢复档案", async () => {
+  const context = largeFixture();
+  context.state.failCreateAfterInsertAt = 2;
+  await assert.rejects(context.start(), /response lost/);
+  context.state.failRead = true;
+  assert.equal((await context.controller.cancel()).markerCount, null);
+  assert.equal(context.storage.homepage_bookmark_transfer, undefined);
+  assert.ok((await context.controller.exportRecovery()).includes("https://example.invalid/home"));
+});
 
 test("移除临时标记时中断，已持久化的编号在重启后不得重复创建", async () => {
   const context = largeFixture();
@@ -667,6 +695,8 @@ test("移除大目录来源只读取一次整树，逐项核对采用直属子�
   }));
   await controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" });
   assert.equal(state.treeReads, 1);
+  // 一百个网址各读一次，目录在遍历前、删除前各读一次。
+  assert.equal(state.itemReads, 102);
 });
 
 test("两种跨区移动通过实际存储合并入口保存位置和墓碑", async () => {

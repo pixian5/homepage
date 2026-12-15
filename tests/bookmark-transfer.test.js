@@ -169,6 +169,154 @@ function fixture() {
   return { controller, options, api, storage, state, find, homepage: () => homepage };
 }
 
+// 同一网址故意重复使用，恢复只能根据编号和临时标记判断归属。
+function largeFixture() {
+  const context = fixture();
+  const data = context.homepage();
+  for (let i = 1; i < 70; i++) {
+    const id = "link_" + i;
+    data.nodes[id] = { ...data.nodes.home_link, id, title: "标题" + i };
+    data.nodes.home.children.push(id);
+  }
+  const links = data.nodes.home.children.map((id) => data.nodes[id]);
+  const verify = () => {
+    const copies = context.find("1").children.filter((node) => node.title === "默认");
+    assert.equal(copies.length, 1);
+    const children = copies[0].children;
+    assert.deepEqual(
+      children.map((node) => node.title),
+      links.map((node) => node.title),
+    );
+    assert.equal(new Set(children.map((node) => node.id)).size, links.length);
+    assert.equal(context.state.creates, links.length + 1);
+    assert.ok(children.every((node, index) => node.parentId === copies[0].id && node.url === links[index].url));
+    for (const id of ["home", ...links.map((link) => link.id)]) {
+      assert.equal(context.homepage().nodes[id], undefined);
+      assert.ok(context.homepage()._syncMeta.nodeTombstones[id]?.deletedAt);
+    }
+    assert.equal(
+      Object.keys(context.storage).some(
+        (key) => key.includes("_progress_") || key.includes("_payload_") || key === "homepage_bookmark_transfer",
+      ),
+      false,
+    );
+  };
+  return {
+    ...context,
+    verify,
+    start: () => context.controller.move({ direction: "to_browser", id: "home", targetId: "1" }),
+  };
+}
+
+for (const at of [17, 33, 34, 71]) {
+  test("大目录第 " + at + " 次创建响应丢失，重启后顺序、归属与删除记录完整", async () => {
+    const context = largeFixture();
+    context.state.failCreateAfterInsertAt = at;
+    await assert.rejects(context.start(), /response lost/);
+    assert.equal(context.homepage().nodes.home.children.length, 70);
+    await createBookmarkTransfer(context.options).recover();
+    context.verify();
+  });
+}
+
+test("同级 70 条分三批提交，进度与快照写入次数受限", async () => {
+  const context = largeFixture();
+  const area = context.api.storage.local;
+  const original = area.set;
+  let writes = 0;
+  let snapshots = 0;
+  area.set = (values, callback) => {
+    if (values.homepage_bookmark_transfer) writes++;
+    if (Object.keys(values).some((key) => key.startsWith("homepage_bookmark_transfer_payload_"))) snapshots++;
+    original(values, callback);
+  };
+  await context.start();
+  context.verify();
+  assert.equal(snapshots, 1);
+  assert.ok(writes <= 77, "进度写入超过 77 次");
+});
+
+test("多批网址之间嵌套目录，中断后逐层恢复原序和父目录", async () => {
+  const context = largeFixture();
+  const { nodes } = context.homepage();
+  nodes.sub = { id: "sub", title: "子目录", type: "folder", children: nodes.home.children.splice(33, 3), updatedAt: 1 };
+  nodes.home.children.splice(33, 0, "sub");
+  context.state.failCreateAfterInsertAt = 36;
+  await assert.rejects(context.start(), /response lost/);
+  assert.equal(context.storage.homepage_bookmark_transfer.pendingCreate.sourceId, "link_33");
+  await createBookmarkTransfer(context.options).recover();
+  const verifyTree = (parent, source) => {
+    assert.deepEqual(
+      parent.children.map((child) => child.title),
+      source.children.map((id) => nodes[id].title),
+    );
+    parent.children.forEach((child, index) => {
+      assert.equal(child.parentId, parent.id);
+      const original = nodes[source.children[index]];
+      if (original.type === "folder") verifyTree(child, original);
+      else assert.equal(child.url, original.url);
+    });
+  };
+  verifyTree(context.find("1").children.at(-1), nodes.home);
+  assert.equal(context.state.creates, 72);
+  assert.ok(context.homepage()._syncMeta.nodeTombstones.sub);
+});
+
+for (const action of ["改名", "删除", "复制"]) {
+  test("批次中断后临时标记被" + action + "，不猜测相同网址、不删除来源", async () => {
+    const context = largeFixture();
+    context.state.failCreateAfterInsertAt = 17;
+    await assert.rejects(context.start(), /response lost/);
+    const links = context.find("1").children.at(-1).children;
+    if (action === "改名") links.at(-1).title = "用户编辑";
+    if (action === "删除") links.pop();
+    if (action === "复制") links.push({ ...links.at(-1), id: "duplicate" });
+    await assert.rejects(
+      createBookmarkTransfer(context.options).recover(),
+      action === "复制" ? /target_ambiguous/ : /creation_unconfirmed/,
+    );
+    assert.equal(context.state.creates, 17);
+    assert.equal(context.homepage().nodes.home.children.length, 70);
+    assert.equal(context.storage.homepage_bookmark_transfer.pendingCreate.sourceId, "link_15");
+  });
+}
+
+for (const id of ["link_12", "link_31", "link_63", "link_69"]) {
+  test("大目录进度写入失败，重启后从最后持久标记恢复 " + id, async () => {
+    const context = largeFixture();
+    const area = context.api.storage.local;
+    const original = area.set;
+    area.set = (values, callback) => {
+      if (Object.keys(values).some((key) => key.endsWith("_" + id))) return Promise.reject(new Error("进度写入失败"));
+      original(values, callback);
+    };
+    await assert.rejects(context.start(), /进度写入失败/);
+    assert.equal(context.storage.homepage_bookmark_transfer.pendingCreate.sourceId, id);
+    assert.equal(
+      Object.keys(context.storage).filter((key) => key.includes("_progress_")).length,
+      context.state.creates - 1,
+    );
+    assert.ok(context.homepage().nodes.home);
+    area.set = original;
+    await createBookmarkTransfer(context.options).recover();
+    context.verify();
+  });
+}
+
+test("移除临时标记时中断，已持久化的编号在重启后不得重复创建", async () => {
+  const context = largeFixture();
+  const original = context.api.bookmarks.update;
+  context.api.bookmarks.update = (id, changes, callback) => {
+    if (changes.title === "标题13") return Promise.reject(new Error("更新中断"));
+    original(id, changes, callback);
+  };
+  await assert.rejects(context.start(), /更新中断/);
+  assert.ok(context.homepage().nodes.home);
+  context.api.bookmarks.update = original;
+  await createBookmarkTransfer(context.options).recover();
+  context.verify();
+});
+
 test("浏览器文件夹移入本程序保留层级，先保存完整副本再删除来源", async () => {
   const context = fixture();
   const { controller, find, homepage, storage } = context;

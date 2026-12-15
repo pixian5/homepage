@@ -3,6 +3,9 @@
   const config = globalThis.HOMEPAGE_SMOKE;
   const api = globalThis.browser || globalThis.chrome;
   const measurements = [];
+  const medians = [];
+  const rounds = 3;
+  const isJournal = (key) => /^homepage_bookmark_transfer(?:$|_(?:payload|progress)_)/.test(key);
   const checks = [];
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -25,11 +28,12 @@
       const original = target[name];
       target[name] = function (...args) {
         const current = statistics;
+        const started = performance.now();
         let recorded = false;
         const done = (result) => {
           if (current && !recorded) {
             recorded = true;
-            record(current, args, result);
+            record(current, args, result, performance.now() - started);
           }
           return result;
         };
@@ -42,113 +46,151 @@
       };
     }
     for (const name of ["getTree", "getSubTree", "getChildren", "get", "create", "update", "remove"]) {
-      instrument(api.bookmarks, name, (state, _args, result) => {
+      instrument(api.bookmarks, name, (state, _args, result, elapsed) => {
         state.api[name] = (state.api[name] || 0) + 1;
+        if (name === "create") state.createMs += elapsed;
+        if (name === "update") state.restoreTitleMs += elapsed;
         if (name.startsWith("get")) state.readBytes += bytes(result);
       });
     }
-    instrument(api.storage.local, "set", (state, args) => {
+    instrument(api.storage.local, "set", (state, args, _result, elapsed) => {
       state.storageWrites++;
+      // 一次写入可能同时包含待办头、快照和编号。排除首页保存与完成归档。
+      if (!Object.keys(args[0]).some(isJournal)) return;
+      state.journalWrites++;
+      state.journalMs += elapsed;
       for (const [key, value] of Object.entries(args[0])) {
         if (key === "homepage_bookmark_transfer") state.maxHeaderBytes = Math.max(state.maxHeaderBytes, bytes(value));
         if (key.startsWith("homepage_bookmark_transfer_payload_")) state.payloadWrites++;
-        if (key === "homepage_bookmark_transfer" || /homepage_bookmark_transfer_(payload|progress)_/.test(key))
-          state.journalBytes += bytes({ [key]: value });
+        if (isJournal(key)) state.journalBytes += bytes({ [key]: value });
       }
     });
     const roots = (await api.bookmarks.getTree())[0].children;
     const parent = roots.find((node) => !node.url && !node.unmodifiable);
     check(parent, "测试浏览器缺少可写书签目录");
     for (const count of [100, 400, 1000]) {
-      await fetch(config.reportUrl + "/progress", {
-        method: "POST",
-        body: JSON.stringify({ label: `测量 ${count} 条书签往返移动` }),
-      });
-      const data = structuredClone(config.fixture);
-      data.settings.maxBackups = 0;
-      const folder = {
-        id: "performance_folder",
-        type: "folder",
-        title: `性能目录 ${count}`,
-        children: [],
-        updatedAt: 1,
-      };
-      data.nodes = { [folder.id]: folder };
-      data.groups[0].nodes = [folder.id];
-      for (let index = 0; index < count; index++) {
-        const id = "performance_" + index;
-        folder.children.push(id);
-        data.nodes[id] = {
-          id,
-          type: "item",
-          title: `网址 ${index}`,
-          url: `https://performance.invalid/${index}`,
+      for (let round = 1; round <= rounds; round++) {
+        await fetch(config.reportUrl + "/progress", {
+          method: "POST",
+          body: JSON.stringify({ label: `测量 ${count} 条书签往返移动，第 ${round} 轮` }),
+        });
+        const data = structuredClone(config.fixture);
+        data.settings.maxBackups = 0;
+        const folder = {
+          id: "performance_folder",
+          type: "folder",
+          title: `性能目录 ${count}`,
+          children: [],
           updatedAt: 1,
         };
-      }
-      await api.storage.local.set({ homepage_data: data });
-      const transfer = createBookmarkTransfer({ api });
-      for (const direction of ["to_browser", "to_homepage"]) {
-        const native =
-          direction === "to_homepage"
-            ? (await api.bookmarks.getChildren(parent.id)).find((node) => node.title === folder.title)
-            : null;
-        statistics = {
-          count,
-          direction,
-          api: {},
-          readBytes: 0,
-          journalBytes: 0,
-          payloadWrites: 0,
-          maxHeaderBytes: 0,
-          storageWrites: 0,
-        };
-        const started = performance.now();
-        await transfer.move({
-          direction,
-          id: native?.id || folder.id,
-          targetId: direction === "to_browser" ? parent.id : data.groups[0].id,
-        });
-        statistics.elapsedMs = Math.round(performance.now() - started);
-        const result = statistics;
-        statistics = null;
-        measurements.push(result);
-        check(result.payloadWrites === 1, "不变的原始快照被重复写入");
-        check(result.maxHeaderBytes < 2000, "待办头部随目录内容增长");
-        check(result.journalBytes < count * 1800 + 30000, "移动待办累计写入量超出线性预算");
-        const saved = await loadData();
-        if (direction === "to_browser") {
-          const target = (await api.bookmarks.getChildren(parent.id)).find((node) => node.title === folder.title);
-          const children = await api.bookmarks.getChildren(target.id);
-          check(
-            children.length === count && children.every((child, index) => child.title === `网址 ${index}`),
-            "移出后数量或顺序变化",
-          );
-          check(!saved.nodes[folder.id] && saved._syncMeta.nodeTombstones?.[folder.id], "移出后来源或墓碑异常");
-        } else {
-          const restored = Object.values(saved.nodes).find((node) => node.title === folder.title);
-          check(
-            restored?.children.length === count &&
-              restored.children.every((id, index) => saved.nodes[id]?.url === `https://performance.invalid/${index}`),
-            "往返后网址或顺序变化",
-          );
-          check(result.api.getTree === 1 && result.api.getChildren <= 2, "删除来源重复读取整个目录");
-          check(
-            !(await api.bookmarks.getChildren(parent.id)).some((node) => node.title === folder.title),
-            "往返后原生来源残留",
-          );
+        data.nodes = { [folder.id]: folder };
+        data.groups[0].nodes = [folder.id];
+        for (let index = 0; index < count; index++) {
+          const id = "performance_" + index;
+          folder.children.push(id);
+          data.nodes[id] = {
+            id,
+            type: "item",
+            title: `网址 ${index}`,
+            url: `https://performance.invalid/${index}`,
+            updatedAt: 1,
+          };
         }
-        const remaining = await api.storage.local.get(null);
-        check(
-          !Object.keys(remaining).some(
-            (key) => key === "homepage_bookmark_transfer" || /homepage_bookmark_transfer_(payload|progress)_/.test(key),
-          ),
-          "移动完成后待办内容残留",
-        );
+        await api.storage.local.set({ homepage_data: data });
+        const transfer = createBookmarkTransfer({ api });
+        for (const direction of ["to_browser", "to_homepage"]) {
+          const native =
+            direction === "to_homepage"
+              ? (await api.bookmarks.getChildren(parent.id)).find((node) => node.title === folder.title)
+              : null;
+          statistics = {
+            round,
+            count,
+            direction,
+            createMs: 0,
+            restoreTitleMs: 0,
+            journalMs: 0,
+            journalWrites: 0,
+            api: {},
+            readBytes: 0,
+            journalBytes: 0,
+            payloadWrites: 0,
+            maxHeaderBytes: 0,
+            storageWrites: 0,
+          };
+          const started = performance.now();
+          await transfer.move({
+            direction,
+            id: native?.id || folder.id,
+            targetId: direction === "to_browser" ? parent.id : data.groups[0].id,
+          });
+          statistics.elapsedMs = Math.round(performance.now() - started);
+          const result = statistics;
+          statistics = null;
+          for (const field of ["createMs", "restoreTitleMs", "journalMs"]) result[field] = Math.round(result[field]);
+          measurements.push(result);
+          check(result.payloadWrites === 1, "不变的原始快照被重复写入");
+          check(result.maxHeaderBytes < 2000, "待办头部随目录内容增长");
+          check(result.journalBytes < count * 1800 + 30000, "移动待办累计写入量超出线性预算");
+          const saved = await loadData();
+          if (direction === "to_browser") {
+            check(result.api.create === count + 1 && result.api.update === count + 1, "创建或标题恢复次数异常");
+            check(result.journalWrites <= count + Math.ceil(count / 32) + 4, "移出进度写入次数超出预算");
+            if (count === 1000) check(result.storageWrites <= 1040, "千条移出存储写入次数超出预算");
+            const target = (await api.bookmarks.getChildren(parent.id)).find((node) => node.title === folder.title);
+            const children = await api.bookmarks.getChildren(target.id);
+            check(
+              children.length === count &&
+                children.every(
+                  (child, index) =>
+                    child.title === `网址 ${index}` &&
+                    child.url === `https://performance.invalid/${index}` &&
+                    child.parentId === target.id,
+                ),
+              "移出后数量或顺序变化",
+            );
+            check(!saved.nodes[folder.id] && saved._syncMeta.nodeTombstones?.[folder.id], "移出后来源或墓碑异常");
+          } else {
+            check(result.journalWrites === 2, "移回进度写入次数异常");
+            const restored = Object.values(saved.nodes).find((node) => node.title === folder.title);
+            check(
+              restored?.children.length === count &&
+                restored.children.every((id, index) => saved.nodes[id]?.url === `https://performance.invalid/${index}`),
+              "往返后网址或顺序变化",
+            );
+            check(result.api.getTree === 1 && result.api.getChildren <= 2, "删除来源重复读取整个目录");
+            check(
+              !(await api.bookmarks.getChildren(parent.id)).some((node) => node.title === folder.title),
+              "往返后原生来源残留",
+            );
+          }
+          const remaining = await api.storage.local.get(null);
+          check(!Object.keys(remaining).some(isJournal), "移动完成后待办内容残留");
+        }
+      }
+      // 分规模、分方向独立取中位数，同时保留每一次原始测量。
+      for (const direction of ["to_browser", "to_homepage"]) {
+        const samples = measurements.filter((item) => item.count === count && item.direction === direction);
+        check(samples.length === rounds, "往返测量样本不足");
+        const summary = { count, direction, rounds };
+        for (const field of [
+          "elapsedMs",
+          "createMs",
+          "restoreTitleMs",
+          "journalMs",
+          "journalWrites",
+          "storageWrites",
+          "journalBytes",
+        ]) {
+          const sorted = samples.map((sample) => sample[field]).sort((a, b) => a - b);
+          summary[field] = sorted[Math.floor(rounds / 2)];
+        }
+        medians.push(summary);
       }
     }
     checks.push(
       "100、400、1000 条真实接口双向移动数量与顺序",
+      "三轮往返分阶段耗时中位数与写入次数预算",
       "快照只写一次和累计线性写入量",
       "逐编号读取及移动后待办清理",
     );
@@ -172,19 +214,35 @@
     } finally {
       api.bookmarks.create = originalCreate;
     }
-    check(interrupted, "未触发大目录中断");
+    check(interrupted && created === 350, "未在指定创建次数触发大目录中断");
+    check((await loadData()).nodes[sourceFolder.id]?.children.length === 1000, "中断后来源缺失");
     await createBookmarkTransfer({ api }).recover();
     const copies = (await api.bookmarks.getChildren(parent.id)).filter((node) => node.title === sourceFolder.title);
     check(copies.length === 1, "大目录恢复重复创建");
     const links = await api.bookmarks.getChildren(copies[0].id);
     check(
-      links.length === 1000 && links.every((node, index) => node.title === `网址 ${index}`),
+      links.length === 1000 &&
+        new Set(links.map((node) => node.id)).size === 1000 &&
+        links.every(
+          (node, index) =>
+            node.title === `网址 ${index}` &&
+            node.url === `https://performance.invalid/${index}` &&
+            node.parentId === copies[0].id,
+        ),
       "大目录中断恢复数量或顺序错误",
     );
+    const recovered = await loadData();
+    check(
+      [sourceFolder.id, ...sourceFolder.children].every(
+        (id) => !recovered.nodes[id] && recovered._syncMeta.nodeTombstones?.[id],
+      ),
+      "恢复后来源或删除记录异常",
+    );
+    check(!Object.keys(await api.storage.local.get(null)).some(isJournal), "恢复后待办残留");
     checks.push("千条目录真实创建响应丢失后重建恢复");
     await fetch(config.reportUrl, {
       method: "POST",
-      body: JSON.stringify({ browser: config.browser, checks, measurements, failure: null }),
+      body: JSON.stringify({ browser: config.browser, checks, measurements, medians, failure: null }),
     });
   } catch (error) {
     await fetch(config.reportUrl, {

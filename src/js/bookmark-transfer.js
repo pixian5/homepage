@@ -110,7 +110,7 @@ var HomepageBookmarkTransfer = (() => {
   } = {}) {
     const call = (method, args) => callExtensionApi(api, api.bookmarks, method, args);
     const area = api?.storage?.local;
-    const persisted = new WeakMap();
+    const persisted = new WeakSet();
     const payloadKey = (journal) => `homepage_bookmark_transfer_payload_${journal.id}`;
     const progressKey = (journal, id) => `homepage_bookmark_transfer_progress_${journal.id}_${id}`;
     async function readJournal() {
@@ -125,20 +125,21 @@ var HomepageBookmarkTransfer = (() => {
         ids.filter((id) => progress[progressKey(header, id)]).map((id) => [id, progress[progressKey(header, id)]]),
       );
       const journal = { ...header, ...payload, created };
-      persisted.set(journal, { payload: true, created: new Map(Object.entries(created)) });
+      persisted.add(journal);
       return journal;
     }
-    async function writeJournal(journal) {
-      const previous = persisted.get(journal) || { payload: false, created: new Map() };
+    async function writeJournal(journal, progressId) {
       const { source, converted, sourcePlacement, created, ...header } = journal;
       header.schemaVersion = 3;
       const values = { [journalKey]: header };
-      if (!previous.payload) values[payloadKey(journal)] = { source, converted, sourcePlacement };
-      for (const [id, targetId] of Object.entries(created)) {
-        if (previous.created.get(id) !== targetId) values[progressKey(journal, id)] = targetId;
+      if (!persisted.has(journal)) {
+        values[payloadKey(journal)] = { source, converted, sourcePlacement };
+        for (const [id, targetId] of Object.entries(created)) values[progressKey(journal, id)] = targetId;
       }
+      // 每次最多新增一个映射，避免逐项重新扫描并复制整张进度表。
+      if (progressId) values[progressKey(journal, progressId)] = created[progressId];
       await callExtensionApi(api, area, "set", [values]);
-      persisted.set(journal, { payload: true, created: new Map(Object.entries(created)) });
+      persisted.add(journal);
     }
     async function clearJournal(journal) {
       const ids = journal.direction === "to_browser" ? collectHomeIds(journal.source) : [];
@@ -260,30 +261,8 @@ var HomepageBookmarkTransfer = (() => {
       return match || null;
     }
 
-    async function createNativeTree(source, parentId, journal) {
-      let id = journal.created[source.id];
-      if (!id) {
-        const pending = journal.pendingCreate?.sourceId === source.id ? journal.pendingCreate : null;
-        const existing = pending ? await findPendingNative(parentId, source, journal) : null;
-        if (existing) {
-          id = existing.id;
-        } else {
-          // 已发出但未记下结果的创建不得按网址猜测，也不能盲目再次创建。
-          if (pending) throw new Error("creation_unconfirmed");
-          const marker = markerTitle(journal, source);
-          journal.pendingCreate = { sourceId: source.id, parentId, marker };
-          await writeJournal(journal);
-          const details = { parentId, title: marker };
-          if (source.type !== "folder") details.url = normalizeUrl(source.url);
-          if (source.id === journal.source.id && Number.isInteger(journal.index)) details.index = journal.index;
-          const created = await call("create", [details]);
-          id = created?.id;
-          if (!id) throw new Error("target_missing");
-        }
-        journal.created[source.id] = id;
-        journal.pendingCreate = null;
-        await writeJournal(journal);
-      }
+    async function finishNativeTitle(source, parentId, journal) {
+      const id = journal.created[source.id];
       const actual = await subtree(id);
       if (
         ![source.title || "", markerTitle(journal, source)].includes(actual.title) ||
@@ -292,8 +271,62 @@ var HomepageBookmarkTransfer = (() => {
       )
         throw new Error("target_changed");
       if (actual.title !== (source.title || "")) await call("update", [id, { title: source.title || "" }]);
-      for (const child of source.type === "folder" ? source.children || [] : [])
-        await createNativeTree(child, id, journal);
+    }
+
+    async function createNativeBatch(sources, parentId, journal) {
+      let progressId;
+      for (const source of sources) {
+        if (journal.created[source.id]) continue;
+        let id;
+        if (journal.pendingCreate) {
+          // 重启时只认上次留下的唯一标记，标记丢失或进度不连贯时保留来源。
+          const pending = journal.pendingCreate;
+          if (pending.sourceId !== source.id || pending.parentId !== parentId) throw new Error("creation_unconfirmed");
+          id = (await findPendingNative(parentId, source, journal))?.id;
+          if (!id) throw new Error("creation_unconfirmed");
+          logger.info("[bookmarks] 从临时标记恢复创建结果", { transferId: journal.id, sourceId: source.id });
+        } else {
+          // 合并上一个编号和本次意图，写入成功前绝不调用下一次创建。
+          const marker = markerTitle(journal, source);
+          journal.pendingCreate = { sourceId: source.id, parentId, marker };
+          await writeJournal(journal, progressId);
+          const details = { parentId, title: marker };
+          if (source.type !== "folder") details.url = normalizeUrl(source.url);
+          if (source.id === journal.source.id && Number.isInteger(journal.index)) details.index = journal.index;
+          id = (await call("create", [details]))?.id;
+          if (!id) throw new Error("target_missing");
+        }
+        journal.created[source.id] = id;
+        journal.pendingCreate = null;
+        progressId = source.id;
+      }
+      // 末项单独落盘。全部编号可恢复后才允许清除这一批的临时标记。
+      if (progressId) await writeJournal(journal, progressId);
+      for (const source of sources) await finishNativeTitle(source, parentId, journal);
+      if (sources.length > 1)
+        logger.info("[bookmarks] 同目录书签批次已核对", {
+          transferId: journal.id,
+          parentId,
+          count: sources.length,
+          lastSourceId: sources.at(-1).id,
+        });
+    }
+
+    async function createNativeTree(source, parentId, journal) {
+      await createNativeBatch([source], parentId, journal);
+      const id = journal.created[source.id];
+      // 仅合并同级连续网址。遇到目录先递归，保持插入顺序和父子归属。
+      const children = source.type === "folder" ? source.children : [];
+      for (let start = 0; start < children.length; ) {
+        if (children[start].type === "folder") {
+          await createNativeTree(children[start++], id, journal);
+          continue;
+        }
+        let end = start + 1;
+        while (end < children.length && end - start < 32 && children[end].type !== "folder") end++;
+        await createNativeBatch(children.slice(start, end), id, journal);
+        start = end;
+      }
       return id;
     }
 
@@ -344,10 +377,12 @@ var HomepageBookmarkTransfer = (() => {
     function verifyHomepageRemoval(data, ids) {
       for (const id of ids) {
         if (data.nodes[id] || !data._syncMeta?.nodeTombstones?.[id]) throw new Error("source_changed");
-        if (data.groups.some((group) => group.nodes.includes(id))) throw new Error("source_changed");
-        if (Object.values(data.nodes).some((node) => node.type === "folder" && node.children.includes(id)))
-          throw new Error("source_changed");
       }
+      // 每个容器仅扫描一次，避免为每条已移出的书签重复遍历整个书签库。
+      const hasRemoved = (id) => ids.has(id);
+      if (data.groups.some((group) => group.nodes.some(hasRemoved))) throw new Error("source_changed");
+      if (Object.values(data.nodes).some((node) => node.type === "folder" && node.children.some(hasRemoved)))
+        throw new Error("source_changed");
     }
 
     async function finish(journal) {

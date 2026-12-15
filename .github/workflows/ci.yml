@@ -11,15 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # 网页升级回归读取前一发布的实际资源，浅克隆不包含该提交。
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
 
       - name: Install dependencies
@@ -85,7 +85,7 @@ jobs:
 
       - name: Setup Chrome for Testing
         id: chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           # 四段版本从官方测试版下载；stable 通道会安装忽略 --load-extension 的普通 Chrome。
           chrome-version: ${{ steps.chrome-version.outputs.version }}
@@ -142,8 +142,15 @@ jobs:
           FIREFOX_E2E_BINARY: ${{ steps.firefox.outputs.firefox-path }}
         run: npm run test:bookmark-transfer
 
+      - name: Upload bookmark transfer measurements
+        uses: actions/upload-artifact@v7
+        with:
+          name: bookmark-transfer-measurements
+          path: test-results/bookmark-transfer/*.json
+          if-no-files-found: error
+
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: extension-artifacts
           path: |
@@ -154,7 +161,7 @@ jobs:
 
       - name: Upload browser failure diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: browser-failure-diagnostics
           path: test-results/
@@ -163,10 +170,10 @@ jobs:
   windows-build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
       - run: npm ci --no-audit --no-fund
       - name: Build using Windows entry
@@ -180,10 +187,10 @@ jobs:
   firefox-minimum:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
       - run: npm ci --no-audit --no-fund
       - run: SKIP_BUMP=1 npm run build

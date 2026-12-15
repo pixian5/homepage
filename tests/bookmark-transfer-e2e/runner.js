@@ -141,20 +141,74 @@
     const parent = roots.find((node) => !node.url && !node.unmodifiable);
     check(parent, "测试浏览器缺少可写书签目录");
     // 每个目录放 100 项，避免预置开销随同级数量急剧增长。首页自动置顶会跳过已在首位的新网址。
+    // 浏览器首次启动后书签库仍在异步初始化，过早创建的目录可能被回收，后续写入就会报
+    // “parentGuid must be valid”。先等整树连续三次读取一致，再开始预置夹具。
+    async function waitForStableTree() {
+      let previous = "";
+      let stable = 0;
+      for (let attempt = 0; attempt < 40 && stable < 3; attempt++) {
+        const signature = JSON.stringify(await api.bookmarks.getTree());
+        stable = signature === previous ? stable + 1 : 0;
+        previous = signature;
+        if (stable < 3) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (stable < 3) throw new Error("浏览器书签树未在预期时间内稳定");
+    }
+
     async function prepareRetained() {
-      const root = await api.bookmarks.create({ parentId: parent.id, title: "保留目录" });
+      await waitForStableTree();
+      // 根目录创建后回读确认；读取不到说明仍受初始化影响，等待后重建。
+      async function createStableFolder(details, label) {
+        for (let attempt = 1; ; attempt++) {
+          const node = await api.bookmarks.create(details);
+          for (let probe = 0; probe < 20; probe++) {
+            const [current] = await api.bookmarks.getSubTree(node.id).catch(() => []);
+            if (current) return node;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          if (attempt >= 5) throw new Error(label + " 创建后持续不可读");
+        }
+      }
+      const root = await createStableFolder({ parentId: parent.id, title: "保留目录" }, "保留目录");
+      // 保留 index: 0 让首页一次置顶跳过这些夹具；单条失败按瞬时错误重试。
+      async function createWithRetry(details, label) {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await api.bookmarks.create(details);
+          } catch (error) {
+            if (attempt >= 4) {
+              const [parentNow] = await api.bookmarks.getSubTree(details.parentId).catch(() => []);
+              throw new Error(
+                label +
+                  " 创建失败：" +
+                  String(error) +
+                  "；父目录 " +
+                  details.parentId +
+                  "（" +
+                  (parentNow ? "存在，含 " + (parentNow.children?.length || 0) + " 项" : "无法读取") +
+                  "）",
+              );
+            }
+            await new Promise((resolve) => setTimeout(resolve, 25 * attempt));
+          }
+        }
+      }
       for (let start = 0; start < retainedCount; start += 100) {
         if (start % 1000 === 0) await progress("预置无关书签 " + start + "/" + retainedCount);
-        const folder = await api.bookmarks.create({ parentId: root.id, title: "保留分组 " + start });
+        const folder = await createWithRetry({ parentId: root.id, title: "保留分组 " + start }, "保留分组 " + start);
         for (let batch = start; batch < start + 100; batch += 20) {
+          // 每批 20 条并发。Firefox（火狐浏览器）逐条写入都要提交事务，万条会超过场景时限。
           await Promise.all(
             Array.from({ length: 20 }, (_, i) =>
-              api.bookmarks.create({
-                parentId: folder.id,
-                index: 0,
-                title: "保留网址 " + (batch + i),
-                url: "https://kept.invalid/" + (batch + i),
-              }),
+              createWithRetry(
+                {
+                  parentId: folder.id,
+                  index: 0,
+                  title: "保留网址 " + (batch + i),
+                  url: "https://kept.invalid/" + (batch + i),
+                },
+                "保留网址 " + (batch + i),
+              ),
             ),
           );
         }

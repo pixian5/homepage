@@ -3,13 +3,27 @@
   const config = globalThis.HOMEPAGE_SMOKE;
   const api = globalThis.browser || globalThis.chrome;
   const measurements = [];
-  const medians = [];
-  const rounds = 3;
+  const { counts, rounds, retainedCount, timings } = config;
+  const retainedChecks = [];
   const isJournal = (key) => /^homepage_bookmark_transfer(?:$|_(?:payload|progress)_)/.test(key);
   const checks = [];
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
   };
+  const progress = (label) =>
+    fetch(config.reportUrl + "/progress", { method: "POST", body: JSON.stringify({ label }) });
+  const report = (details) =>
+    fetch(config.reportUrl, {
+      method: "POST",
+      body: JSON.stringify({
+        browser: config.browser,
+        checks,
+        measurements,
+        retainedChecks,
+        failure: null,
+        ...details,
+      }),
+    });
   try {
     let claim;
     for (let attempt = 0; attempt < 50 && !claim; attempt++) {
@@ -34,20 +48,11 @@
       } else removals.set(id, timing);
     }
     api.bookmarks.onRemoved.addListener((id) => recordRemoval(id, "receipt"));
-    const timings = [
-      "createMs",
-      "restoreTitleMs",
-      "journalMs",
-      "readMs",
-      "removeMs",
-      "receiptWaitMs",
-      "saveHomeMs",
-      "removalPhaseMs",
-      "remainingCheckMs",
-    ];
     let statistics = null;
     let removalStarted;
     let verificationStarted;
+    let treeReceived;
+    let remainingTree;
     // 仅统计移动模块的监听器，排除上方负责计时的常驻监听器。
     const transferApi = {
       runtime: api.runtime,
@@ -108,7 +113,13 @@
         }
         if (name.startsWith("get")) {
           state.readMs += elapsed;
-          state.readBytes += bytes(result);
+          if (removalStarted !== undefined) state.removalReadMs += elapsed;
+          if (name === "getTree" && verificationStarted !== undefined) {
+            // 整树的字节统计延后至移动计时结束，避免把序列化万条书签的耗时记为核验。
+            treeReceived = performance.now();
+            state.remainingReadMs = treeReceived - verificationStarted;
+            remainingTree = result;
+          } else state.readBytes += bytes(result);
         }
       });
     }
@@ -129,12 +140,54 @@
     const roots = (await api.bookmarks.getTree())[0].children;
     const parent = roots.find((node) => !node.url && !node.unmodifiable);
     check(parent, "测试浏览器缺少可写书签目录");
-    for (const count of [100, 400, 1000]) {
+    // 每个目录放 100 项，避免预置开销随同级数量急剧增长。首页自动置顶会跳过已在首位的新网址。
+    async function prepareRetained() {
+      const root = await api.bookmarks.create({ parentId: parent.id, title: "保留目录" });
+      for (let start = 0; start < retainedCount; start += 100) {
+        if (start % 1000 === 0) await progress("预置无关书签 " + start + "/" + retainedCount);
+        const folder = await api.bookmarks.create({ parentId: root.id, title: "保留分组 " + start });
+        for (let batch = start; batch < start + 100; batch += 20) {
+          await Promise.all(
+            Array.from({ length: 20 }, (_, i) =>
+              api.bookmarks.create({
+                parentId: folder.id,
+                index: 0,
+                title: "保留网址 " + (batch + i),
+                url: "https://kept.invalid/" + (batch + i),
+              }),
+            ),
+          );
+        }
+      }
+      // 按浏览器返回的真实顺序留存原件。并行创建时不假定同一批内各请求的完成顺序。
+      const snapshot = async () => {
+        const [tree] = await api.bookmarks.getSubTree(root.id);
+        return [tree, ...tree.children.flatMap((folder) => [folder, ...folder.children])];
+      };
+      const original = await snapshot();
+      const links = original.filter((node) => node.url);
+      check(
+        original.length === 1 + retainedCount / 100 + retainedCount &&
+          links.length === retainedCount &&
+          new Set(original.map((node) => node.id)).size === original.length &&
+          new Set(links.map((node) => node.url)).size === retainedCount,
+        "保留目录预置不完整",
+      );
+      return async (phase) => {
+        const current = await snapshot();
+        check(current.length === original.length, phase + " 保留目录数量变化 " + current.length);
+        for (let i = 0; i < original.length; i++) {
+          for (const key of ["id", "parentId", "title", "url", "index"]) {
+            check(current[i][key] === original[i][key], phase + " 保留目录第 " + i + " 项变化 " + key);
+          }
+        }
+        retainedChecks.push(phase);
+      };
+    }
+    const verifyRetained = retainedCount ? await prepareRetained() : null;
+    for (const count of counts) {
       for (let round = 1; round <= rounds; round++) {
-        await fetch(config.reportUrl + "/progress", {
-          method: "POST",
-          body: JSON.stringify({ label: `测量 ${count} 条书签往返移动，第 ${round} 轮` }),
-        });
+        await progress(`测量 ${count} 条书签往返移动，第 ${round} 轮，保留 ${retainedCount} 条`);
         const data = structuredClone(config.fixture);
         data.settings.maxBackups = 0;
         const folder = {
@@ -162,8 +215,11 @@
           api: transferApi,
           loadHomepage(...args) {
             if (verificationStarted !== undefined) {
-              statistics.remainingCheckMs = performance.now() - verificationStarted;
+              const completed = performance.now();
+              statistics.remainingCheckMs = completed - verificationStarted;
+              statistics.remainingScanMs = completed - treeReceived;
               verificationStarted = undefined;
+              treeReceived = undefined;
             }
             return loadDataFromArea(...args);
           },
@@ -204,6 +260,10 @@
           statistics.elapsedMs = Math.round(performance.now() - started);
           const result = statistics;
           statistics = null;
+          if (remainingTree) {
+            result.readBytes += bytes(remainingTree);
+            remainingTree = undefined;
+          }
           for (const field of timings) result[field] = Math.round(result[field]);
           measurements.push(result);
           check(result.payloadWrites === 1, "不变的原始快照被重复写入");
@@ -254,36 +314,23 @@
           }
           const remaining = await api.storage.local.get(null);
           check(!Object.keys(remaining).some(isJournal), "移动完成后待办内容残留");
+          await verifyRetained?.(direction + "-" + round);
         }
-      }
-      // 分规模、分方向独立取中位数，同时保留每一次原始测量。
-      for (const direction of ["to_browser", "to_homepage"]) {
-        const samples = measurements.filter((item) => item.count === count && item.direction === direction);
-        check(samples.length === rounds, "往返测量样本不足");
-        const summary = { count, direction, rounds };
-        for (const field of [
-          "elapsedMs",
-          ...timings,
-          "journalWrites",
-          "storageWrites",
-          "journalBytes",
-          "listenerAdds",
-          "listenerRemoves",
-          "receipts",
-        ]) {
-          const sorted = samples.map((sample) => sample[field]).sort((a, b) => a - b);
-          summary[field] = sorted[Math.floor(rounds / 2)];
-        }
-        medians.push(summary);
       }
     }
     checks.push(
-      "100、400、1000 条真实接口双向移动数量与顺序",
-      "三轮往返分阶段耗时中位数与写入次数预算",
+      counts.join("、") + " 条真实接口双向移动数量与顺序",
+      rounds + " 轮往返分阶段耗时与写入次数预算",
       "快照只写一次和累计线性写入量",
       "逐编号读取及移动后待办清理",
       "删除监听注册和释放次数、逐项回执及剩余书签核验计时",
     );
+    // 400 条两次互换顺序，仅比较往返。常规和万条书签库分别演练中断与恢复。
+    if (!counts.includes(1000)) {
+      await report();
+      return;
+    }
+    await progress("千条目录创建中断恢复");
     // 真实创建成功但响应丢失，重建控制器后必须找回唯一标记并继续。
     const source = await loadData();
     const sourceFolder = Object.values(source.nodes).find(
@@ -306,6 +353,7 @@
     }
     check(interrupted && created === 350, "未在指定创建次数触发大目录中断");
     check((await loadData()).nodes[sourceFolder.id]?.children.length === 1000, "中断后来源缺失");
+    await verifyRetained?.("create-interrupted");
     await createBookmarkTransfer({ api }).recover();
     const copies = (await api.bookmarks.getChildren(parent.id)).filter((node) => node.title === sourceFolder.title);
     check(copies.length === 1, "大目录恢复重复创建");
@@ -330,6 +378,8 @@
     );
     check(!Object.keys(await api.storage.local.get(null)).some(isJournal), "恢复后待办残留");
     checks.push("千条目录真实创建响应丢失后重建恢复");
+    await verifyRetained?.("create-recovered");
+    await progress("千条目录删除中断恢复及侧栏刷新");
     // 在独立的中断演练挂载实际侧栏，避免将侧栏刷新混入移动模块的计时。
     const { createBrowserBookmarks } = await import(api.runtime.getURL("js/browser-bookmarks.js"));
     const sidebarReads = { beforeRecovery: 0, afterRecovery: 0 };
@@ -415,33 +465,30 @@
     }
     const savedId = await verifyRestoredCopy();
     await waitForSidebar(650);
+    await verifyRetained?.("remove-interrupted");
     sidebarReads.beforeRecovery = reads;
     reads = 0;
     await createBookmarkTransfer({ api }).recover();
     await waitForSidebar(0);
     sidebarReads.afterRecovery = reads;
     sidebar.stop();
+    check(
+      sidebarReads.beforeRecovery === 1 && sidebarReads.afterRecovery === 1,
+      "侧栏在删除中断和恢复后未各只读取一次整树 " + JSON.stringify(sidebarReads),
+    );
     checks.push("独立侧栏随删除事件从千条刷新至 650 条，恢复后归零");
     check((await verifyRestoredCopy()) === savedId, "移回恢复重复建立首页目录");
     check(!(await api.bookmarks.getChildren(parent.id)).some((node) => node.id === copies[0].id), "恢复后来源残留");
     check(!Object.keys(await api.storage.local.get(null)).some(isJournal), "移回恢复后待办残留");
     checks.push("千条目录真实删除响应丢失后，重建控制器继续移回并核验唯一完整副本");
-    await fetch(config.reportUrl, {
-      method: "POST",
-      body: JSON.stringify({
-        browser: config.browser,
-        baseline: config.baseline,
-        checks,
-        sidebarReads,
-        measurements,
-        medians,
-        failure: null,
-      }),
-    });
+    await verifyRetained?.("remove-recovered");
+    if (retainedCount) checks.push("一万条无关书签及所在目录的编号、内容、归属与顺序保持");
+    await report({ sidebarReads });
   } catch (error) {
-    await fetch(config.reportUrl, {
-      method: "POST",
-      body: JSON.stringify({ browser: config.browser, checks, measurements, failure: error.stack || String(error) }),
+    await report({
+      scenario: config.scenario,
+      baseline: config.baseline,
+      failure: String(error) + "\n" + (error.stack || ""),
     });
   }
 })();

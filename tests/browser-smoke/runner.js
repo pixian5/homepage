@@ -70,6 +70,22 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   };
   const stored = async () => (await api.storage.local.get(config.storageKey))[config.storageKey];
+  // 上一阶段的异步保存可能晚于页面更新。持续观察同一份快照，再据此构造下一阶段数据。
+  const stableData = async (label) => {
+    let snapshot;
+    let stableSince;
+    let data;
+    await waitFor(async () => {
+      data = await stored();
+      const current = JSON.stringify(data);
+      if (current !== snapshot) {
+        snapshot = current;
+        stableSince = Date.now();
+      }
+      return data && Date.now() - stableSince >= 400;
+    }, label);
+    return data;
+  };
   const tile = () =>
     [...document.querySelectorAll("#grid .tile")].find((item) => item.textContent.includes("冒烟书签"));
   let failure = null;
@@ -725,19 +741,7 @@
       checks.push("右键删除与撤销落盘");
       if (localSyncWarnings.length) throw new Error(`本机操作误报另一设备：${localSyncWarnings.join("；")}`);
       {
-        // 等上一项撤销触发的串行保存队列完全稳定，避免在途旧数据覆盖新测试夹具。
-        let stableSnapshot = JSON.stringify(await stored());
-        let stableSince = Date.now();
-        await waitFor(async () => {
-          const currentSnapshot = JSON.stringify(await stored());
-          if (currentSnapshot !== stableSnapshot) {
-            stableSnapshot = currentSnapshot;
-            stableSince = Date.now();
-            return false;
-          }
-          return Date.now() - stableSince >= 400;
-        }, "嵌套目录测试夹具写入前等待保存队列稳定");
-        const data = await stored();
+        const data = await stableData("嵌套目录测试夹具写入前等待保存队列稳定");
         Object.assign(data.nodes, {
           smoke_navigation_parent: {
             id: "smoke_navigation_parent",
@@ -1191,20 +1195,7 @@
             frames.push(frame);
             await loadFrame(frame, role);
           }
-          // 等两页启动期的设置保存完成，再写入共同基线，避免旧页面状态覆盖拖动布局。
-          let previousStorage = JSON.stringify(await stored());
-          let stableReads = 0;
-          await waitFor(async () => {
-            const currentStorage = JSON.stringify(await stored());
-            if (currentStorage === previousStorage) stableReads++;
-            else {
-              previousStorage = currentStorage;
-              stableReads = 0;
-            }
-            return stableReads >= 4;
-          }, "并发拖动页面启动写入完成");
-          // 先让两页完成启动和根目录选择，再写入同一份初始数据，避免启动期间的保存覆盖测试布局。
-          const data = await stored();
+          const data = await stableData("并发拖动页面启动写入完成");
           const root = data.groups.find((group) => group.id === rootGroupId);
           if (!root) throw new Error("并发拖动测试缺少本程序根分组");
           const dragIds = ["smoke_drag_item", "smoke_drag_a", "smoke_drag_b"];
@@ -1381,7 +1372,12 @@
             );
           }
           checks.push("扩展双页拖拽事件并发保存与重载唯一归属");
-          const layoutData = await stored();
+          // 两个重载页刚打开了获胜目录。结束它们的生命周期，避免继续写入旧导航和布局。
+          for (const child of frames) child.remove();
+          const layoutData = await stableData("布局测试写入前等待拖动页面保存稳定");
+          localStorage.setItem("homepage_open_folder", "");
+          const layoutRoot = layoutData.groups.find((group) => group.id === rootGroupId);
+          if (!layoutRoot) throw new Error("布局测试缺少本程序根分组");
           Object.assign(layoutData.settings, {
             gridDensity: "spacious",
             fontSize: 24,
@@ -1398,10 +1394,15 @@
               url: "https://layout.invalid/" + index,
               iconType: "color",
             };
-            layoutData.groups[0].nodes.push(id);
+            layoutRoot.nodes.push(id);
           }
           layoutData.lastUpdated = Math.max(Date.now(), layoutData.lastUpdated + 1);
           await api.storage.local.set({ [config.storageKey]: layoutData });
+          const layoutCount = (data) =>
+            data?.groups
+              .find((group) => group.id === rootGroupId)
+              ?.nodes.filter((id) => id.startsWith("smoke_layout_") && data.nodes[id]).length ?? 0;
+          await waitFor(async () => layoutCount(await stored()) === 30, "布局测试的 30 张卡片写入根分组");
           const frame = frames[0];
           // 火狐会节流视口外 iframe 的动画帧；无界面测试将布局探针放入可绘制区域。
           frame.style.left = "0px";
@@ -1411,7 +1412,25 @@
           for (const width of [1680, 1280, 900, 720, 375]) {
             frame.style.width = width + "px";
             const grid = frame.contentDocument.getElementById("grid");
-            await waitFor(() => grid.querySelector('[data-id="smoke_layout_29"]'), "缩放后卡片渲染");
+            try {
+              await waitFor(() => grid.querySelectorAll('[data-id^="smoke_layout_"]').length === 30, "缩放后卡片渲染");
+            } catch (error) {
+              const read = await readForDiagnostics(stored);
+              throw new Error(
+                error.message +
+                  "；布局诊断=" +
+                  JSON.stringify({
+                    width,
+                    storageStatus: read.status,
+                    savedCards: layoutCount(read.value),
+                    savedAt: read.value?.lastUpdated,
+                    fixtureAt: layoutData.lastUpdated,
+                    folder: localStorage.getItem("homepage_open_folder"),
+                    rendered: grid.dataset.renderedCount,
+                    visibleCards: grid.querySelectorAll('[data-id^="smoke_layout_"]').length,
+                  }),
+              );
+            }
             await waitFor(
               () => !frame.contentDocument.getElementById("browserBookmarks").classList.contains("hidden"),
               "浏览器书签区域可见",

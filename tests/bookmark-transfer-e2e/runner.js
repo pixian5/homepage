@@ -20,7 +20,7 @@
     }
     if (!claim?.claimed) return;
     const { createBookmarkTransfer } = await import(api.runtime.getURL("js/bookmark-transfer.js"));
-    const { loadData, saveData } = await import(api.runtime.getURL("js/storage.js"));
+    const { loadData, loadDataFromArea, saveData } = await import(api.runtime.getURL("js/storage.js"));
     // 删除事件可能早于接口返回。只累计接口返回后额外等待的时间，避免重复计时。
     const removals = new Map();
     function recordRemoval(id, field) {
@@ -34,8 +34,37 @@
       } else removals.set(id, timing);
     }
     api.bookmarks.onRemoved.addListener((id) => recordRemoval(id, "receipt"));
-    const timings = ["createMs", "restoreTitleMs", "journalMs", "readMs", "removeMs", "receiptWaitMs", "saveHomeMs"];
+    const timings = [
+      "createMs",
+      "restoreTitleMs",
+      "journalMs",
+      "readMs",
+      "removeMs",
+      "receiptWaitMs",
+      "saveHomeMs",
+      "removalPhaseMs",
+      "remainingCheckMs",
+    ];
     let statistics = null;
+    let removalStarted;
+    let verificationStarted;
+    // 仅统计移动模块的监听器，排除上方负责计时的常驻监听器。
+    const transferApi = {
+      runtime: api.runtime,
+      storage: api.storage,
+      bookmarks: {
+        onRemoved: {
+          addListener(listener) {
+            api.bookmarks.onRemoved.addListener(listener);
+            if (statistics) statistics.listenerAdds++;
+          },
+          removeListener(listener) {
+            api.bookmarks.onRemoved.removeListener(listener);
+            if (statistics) statistics.listenerRemoves++;
+          },
+        },
+      },
+    };
     const bytes = (value) => new TextEncoder().encode(JSON.stringify(value) || "").byteLength;
     // 同时兼容回调与 Promise（异步结果），同一次调用只统计成功响应一次。
     function instrument(target, name, record) {
@@ -60,6 +89,15 @@
       };
     }
     for (const name of ["getTree", "getSubTree", "getChildren", "get", "create", "update", "remove"]) {
+      transferApi.bookmarks[name] = (...args) => {
+        if (statistics && name === "getTree" && removalStarted !== undefined) {
+          // 删除标记落盘至读取剩余整树前，含逐项读取、删除和回执，不能与各子项相加。
+          verificationStarted = performance.now();
+          statistics.removalPhaseMs = verificationStarted - removalStarted;
+          removalStarted = undefined;
+        }
+        return api.bookmarks[name](...args);
+      };
       instrument(api.bookmarks, name, (state, args, result, elapsed) => {
         state.api[name] = (state.api[name] || 0) + 1;
         if (name === "create") state.createMs += elapsed;
@@ -85,6 +123,8 @@
         if (key.startsWith("homepage_bookmark_transfer_payload_")) state.payloadWrites++;
         if (isJournal(key)) state.journalBytes += bytes({ [key]: value });
       }
+      if (state.direction === "to_homepage" && args[0].homepage_bookmark_transfer?.sourceRemovalStarted)
+        removalStarted = performance.now();
     });
     const roots = (await api.bookmarks.getTree())[0].children;
     const parent = roots.find((node) => !node.url && !node.unmodifiable);
@@ -119,7 +159,14 @@
         }
         await api.storage.local.set({ homepage_data: data });
         const transfer = createBookmarkTransfer({
-          api,
+          api: transferApi,
+          loadHomepage(...args) {
+            if (verificationStarted !== undefined) {
+              statistics.remainingCheckMs = performance.now() - verificationStarted;
+              verificationStarted = undefined;
+            }
+            return loadDataFromArea(...args);
+          },
           async saveHomepage(...args) {
             const started = performance.now();
             const result = await saveData(...args);
@@ -138,6 +185,8 @@
             direction,
             ...Object.fromEntries(timings.map((key) => [key, 0])),
             receipts: 0,
+            listenerAdds: 0,
+            listenerRemoves: 0,
             journalWrites: 0,
             api: {},
             readBytes: 0,
@@ -181,7 +230,16 @@
           } else {
             check(result.journalWrites === 2, "移回进度写入次数异常");
             check(result.receipts === count + 1 && !removals.size, "删除回执统计不完整");
-            check(result.api.get === (config.baseline ? 2 * count : count) + 2, "移回逐项读取次数异常");
+            check(result.api.get === count + 2 && result.api.remove === count + 1, "移回逐项读取或删除次数异常");
+            const expectedListeners = config.baseline ? count + 1 : 1;
+            check(
+              result.listenerAdds === expectedListeners && result.listenerRemoves === expectedListeners,
+              "移回删除监听器注册或释放次数异常",
+            );
+            check(
+              result.removalPhaseMs > 0 && removalStarted === undefined && verificationStarted === undefined,
+              "移回阶段计时未完成",
+            );
             const restored = Object.values(saved.nodes).find((node) => node.title === folder.title);
             check(
               restored?.children.length === count &&
@@ -203,7 +261,16 @@
         const samples = measurements.filter((item) => item.count === count && item.direction === direction);
         check(samples.length === rounds, "往返测量样本不足");
         const summary = { count, direction, rounds };
-        for (const field of ["elapsedMs", ...timings, "journalWrites", "storageWrites", "journalBytes"]) {
+        for (const field of [
+          "elapsedMs",
+          ...timings,
+          "journalWrites",
+          "storageWrites",
+          "journalBytes",
+          "listenerAdds",
+          "listenerRemoves",
+          "receipts",
+        ]) {
           const sorted = samples.map((sample) => sample[field]).sort((a, b) => a - b);
           summary[field] = sorted[Math.floor(rounds / 2)];
         }
@@ -215,6 +282,7 @@
       "三轮往返分阶段耗时中位数与写入次数预算",
       "快照只写一次和累计线性写入量",
       "逐编号读取及移动后待办清理",
+      "删除监听注册和释放次数、逐项回执及剩余书签核验计时",
     );
     // 真实创建成功但响应丢失，重建控制器后必须找回唯一标记并继续。
     const source = await loadData();
@@ -262,12 +330,109 @@
     );
     check(!Object.keys(await api.storage.local.get(null)).some(isJournal), "恢复后待办残留");
     checks.push("千条目录真实创建响应丢失后重建恢复");
+    // 在独立的中断演练挂载实际侧栏，避免将侧栏刷新混入移动模块的计时。
+    const { createBrowserBookmarks } = await import(api.runtime.getURL("js/browser-bookmarks.js"));
+    const sidebarReads = { beforeRecovery: 0, afterRecovery: 0 };
+    let reads = 0;
+    const sidebar = createBrowserBookmarks({
+      api: {
+        runtime: api.runtime,
+        permissions: api.permissions,
+        bookmarks: {
+          onRemoved: api.bookmarks.onRemoved,
+          getTree() {
+            reads++;
+            return api.bookmarks.getTree();
+          },
+        },
+      },
+      elements: {
+        section: document.getElementById("browserBookmarks"),
+        toggle: document.getElementById("btnBrowserBookmarks"),
+        panel: document.getElementById("browserBookmarksPanel"),
+        tree: document.getElementById("browserBookmarksTree"),
+        status: document.getElementById("browserBookmarksStatus"),
+        retry: document.getElementById("btnRetryBrowserBookmarks"),
+      },
+      t: (key) => key,
+      getSearchQuery: () => "performance.invalid/",
+    });
+    await sidebar.start();
+    check(sidebar.getSearchResultCount() === 1000, "演练前侧栏缺少测试书签");
+    reads = 0;
+    async function waitForSidebar(count) {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (sidebar.getSearchResultCount() === count) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("删除事件后侧栏未更新至预期数量 " + count);
+    }
+    // 复用刚恢复的真实目录。第 350 次删除已在浏览器生效，模拟调用方没有收到成功响应。
+    const originalRemove = api.bookmarks.remove;
+    let removed = 0;
+    api.bookmarks.remove = async (id) => {
+      await originalRemove.call(api.bookmarks, id);
+      if (++removed === 350) throw new Error("synthetic removal response lost");
+    };
+    interrupted = false;
+    try {
+      await createBookmarkTransfer({ api }).move({
+        direction: "to_homepage",
+        id: copies[0].id,
+        targetId: source.groups[0].id,
+      });
+    } catch (error) {
+      if (error.message !== "synthetic removal response lost") throw error;
+      interrupted = true;
+    } finally {
+      api.bookmarks.remove = originalRemove;
+    }
+    check(interrupted && removed === 350, "未在指定删除次数触发大目录中断");
+    const pending = await api.storage.local.get("homepage_bookmark_transfer");
+    check(pending.homepage_bookmark_transfer?.sourceRemovalStarted, "移回中断后缺少待办");
+    const left = await api.bookmarks.getChildren(copies[0].id);
+    const offset = config.baseline ? 350 : 0;
+    check(
+      left.length === 650 && left.every((link, index) => link.id === links[index + offset].id),
+      "中断后原生剩余书签数量或顺序错误",
+    );
+    async function verifyRestoredCopy() {
+      const data = await loadData();
+      const folders = Object.values(data.nodes).filter((node) => node.title === sourceFolder.title);
+      const folder = folders[0];
+      check(
+        folders.length === 1 &&
+          data.groups[0].nodes.filter((id) => id === folder.id).length === 1 &&
+          folder.children.length === links.length &&
+          new Set(folder.children).size === links.length &&
+          folder.children.every((id, index) => {
+            const node = data.nodes[id];
+            return node?.url === links[index].url && node.title === links[index].title;
+          }),
+        "移回中断或恢复后首页副本缺失、重复或顺序变化",
+      );
+      return folder.id;
+    }
+    const savedId = await verifyRestoredCopy();
+    await waitForSidebar(650);
+    sidebarReads.beforeRecovery = reads;
+    reads = 0;
+    await createBookmarkTransfer({ api }).recover();
+    await waitForSidebar(0);
+    sidebarReads.afterRecovery = reads;
+    sidebar.stop();
+    checks.push("独立侧栏随删除事件从千条刷新至 650 条，恢复后归零");
+    check((await verifyRestoredCopy()) === savedId, "移回恢复重复建立首页目录");
+    check(!(await api.bookmarks.getChildren(parent.id)).some((node) => node.id === copies[0].id), "恢复后来源残留");
+    check(!Object.keys(await api.storage.local.get(null)).some(isJournal), "移回恢复后待办残留");
+    checks.push("千条目录真实删除响应丢失后，重建控制器继续移回并核验唯一完整副本");
     await fetch(config.reportUrl, {
       method: "POST",
       body: JSON.stringify({
         browser: config.browser,
         baseline: config.baseline,
         checks,
+        sidebarReads,
         measurements,
         medians,
         failure: null,

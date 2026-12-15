@@ -40,13 +40,21 @@ var HomepageBookmarkTransfer = (() => {
     });
   }
 
-  function findNative(nodes, id) {
-    for (const node of nodes || []) {
-      if (node.id === id) return node;
-      const found = findNative(node.children, id);
-      if (found) return found;
+  function verifyNativeRemoval(source, remainingTree) {
+    // 从完整快照取编号，包含中断前已删除或被用户移到其他目录的节点。剩余书签库只遍历一次。
+    const ids = new Set();
+    const stack = [source];
+    while (stack.length) {
+      const node = stack.pop();
+      ids.add(node.id);
+      for (const child of node.children || []) stack.push(child);
     }
-    return null;
+    for (const root of remainingTree) stack.push(root);
+    while (stack.length) {
+      const node = stack.pop();
+      if (ids.has(node.id)) throw new Error("source_changed");
+      for (const child of node.children || []) stack.push(child);
+    }
   }
 
   function validateNativeTree(node) {
@@ -193,7 +201,66 @@ var HomepageBookmarkTransfer = (() => {
       return node;
     }
 
-    async function removeNativeSource(source, journal) {
+    async function removeNativeSource(journal) {
+      const removedEvent = api.bookmarks.onRemoved;
+      if (!removedEvent?.addListener || !removedEvent.removeListener)
+        throw new Error("removal_verification_unavailable");
+      // 整次移回复用监听器。串行删除时只有一个编号在等待，忽略其他标签页和上一项的事件。
+      let pending;
+      let receipts = 0;
+      const listener = (id, info) => {
+        if (!pending || id !== pending.id) return;
+        pending.resolve(info?.node ? { ...info.node, parentId: info.node.parentId || info.parentId } : null);
+        pending = null;
+      };
+      async function removeWithReceipt(source) {
+        let timer;
+        const receipt = new Promise((resolve) => {
+          pending = { id: source.id, resolve };
+        });
+        try {
+          // 接口报错时删除仍可能已经生效。先保留回执里的并发编辑，再把失败交给恢复流程。
+          let failure;
+          try {
+            await call("remove", [source.id]);
+          } catch (error) {
+            failure = error;
+          }
+          // 回执可能早于接口返回。只给尚未到达的回执设置超时，慢删除不占用等待时间。
+          if (pending) timer = setTimeout(pending.resolve, 1500, null);
+          const removed = await receipt;
+          if (!removed) throw failure || new Error("removal_verification_unavailable");
+          receipts++;
+          if (nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...removed, children: [] })) {
+            journal.changedSources ||= [];
+            journal.changedSources.push(removed);
+            await writeJournal(journal);
+            throw new Error("source_changed");
+          }
+          if (failure) throw failure;
+        } finally {
+          clearTimeout(timer);
+          pending = null;
+        }
+      }
+      const started = performance.now();
+      removedEvent.addListener(listener);
+      try {
+        await removeNativeNode(journal.source, removeWithReceipt);
+      } catch (error) {
+        logger.warn("[bookmarks] 移回来源删除中断", { transferId: journal.id, reason: error?.message });
+        throw error;
+      } finally {
+        removedEvent.removeListener(listener);
+        logger.info("[bookmarks] 移回来源删除阶段结束", {
+          transferId: journal.id,
+          receipts,
+          elapsedMs: Math.round(performance.now() - started),
+        });
+      }
+    }
+
+    async function removeNativeNode(source, removeWithReceipt) {
       const latest = await readNativeChild(source);
       if (!latest) {
         return;
@@ -206,8 +273,10 @@ var HomepageBookmarkTransfer = (() => {
         const expectedIds = new Set(children.map((child) => child.id));
         const presentIds = new Set((latest.children || []).map((child) => child.id));
         for (const id of presentIds) if (!expectedIds.has(id)) throw new Error("source_changed");
-        for (const child of children) {
-          if (presentIds.has(child.id)) await removeNativeSource(child, journal);
+        // 从末尾逐项移除，减少同级后续书签的位置调整。原始快照和首页副本始终保留原序。
+        for (let index = children.length - 1; index >= 0; index--) {
+          const child = children[index];
+          if (presentIds.has(child.id)) await removeNativeNode(child, removeWithReceipt);
         }
         const beforeRemove = await readNativeChild(source);
         if (!beforeRemove) return;
@@ -218,37 +287,7 @@ var HomepageBookmarkTransfer = (() => {
           throw new Error("source_changed");
       }
       // 文件夹只在空目录时移除，移动期间新增的内容会让浏览器拒绝删除。
-      const removedEvent = api.bookmarks.onRemoved;
-      if (!removedEvent?.addListener) throw new Error("removal_verification_unavailable");
-      let listener;
-      let timer;
-      const receipt = new Promise((resolve) => {
-        listener = (id, info) => {
-          if (id === source.id)
-            resolve(info?.node ? { ...info.node, parentId: info.node.parentId || info.parentId } : null);
-        };
-        removedEvent.addListener(listener);
-      });
-      try {
-        await call("remove", [source.id]);
-        // 原生接口没有条件删除，以删除事件带回的实际内容核对最后一次读取后的变化。
-        const removed = await Promise.race([
-          receipt,
-          new Promise((resolve) => {
-            timer = setTimeout(() => resolve(null), 1500);
-          }),
-        ]);
-        if (!removed) throw new Error("removal_verification_unavailable");
-        if (nativeFingerprint({ ...source, children: [] }) !== nativeFingerprint({ ...removed, children: [] })) {
-          journal.changedSources ||= [];
-          journal.changedSources.push(removed);
-          await writeJournal(journal);
-          throw new Error("source_changed");
-        }
-      } finally {
-        clearTimeout(timer);
-        removedEvent.removeListener(listener);
-      }
+      await removeWithReceipt(source);
     }
 
     async function findPendingNative(parentId, source, journal) {
@@ -419,11 +458,8 @@ var HomepageBookmarkTransfer = (() => {
           await writeJournal(journal);
         }
         // 保留删除阶段标记。中断后可继续清理剩余节点，因为本程序中的完整副本已逐项验证。
-        await removeNativeSource(journal.source, journal);
-        const remainingTree = await call("getTree", []);
-        const hasRemainingSource = (source) =>
-          Boolean(findNative(remainingTree, source.id)) || (source.children || []).some(hasRemainingSource);
-        if (hasRemainingSource(journal.source)) throw new Error("source_changed");
+        await removeNativeSource(journal);
+        verifyNativeRemoval(journal.source, await call("getTree", []));
         stored = await readHome();
         assertHomeTarget(stored, converted.id, journal.targetId, converted.nodes);
       } else {

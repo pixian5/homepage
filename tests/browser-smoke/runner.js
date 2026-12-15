@@ -1006,7 +1006,10 @@
           node("#btnCloseFolder").click();
           node("#btnCloseFolder").click();
           await search("双区查找");
-          node(`#browserBookmarksGrid [data-id="${nativeChild.id}"]`).click();
+          // 重开时两区分开刷新，首页数量已更新时，原生书签可能仍在加载。
+          const nativeResult = `#browserBookmarksGrid [data-id="${nativeChild.id}"]`;
+          await waitFor(() => node(nativeResult), "重开后原生目录搜索卡片渲染");
+          node(nativeResult).click();
           await waitFor(
             () => !node("#topSearch").value && node(`#browserBookmarksGrid [data-id="${nativeMatch.id}"]`),
             "原生搜索结果打开目录结束搜索",

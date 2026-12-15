@@ -138,7 +138,7 @@ jobs:
 
       - name: Measure large bookmark transfers
         env:
-          BOOKMARK_TRANSFER_BASELINE: 173970c16c61f78deb63afdf858947b45e2d0213
+          BOOKMARK_TRANSFER_BASELINE: 351be3118b5c188df7ea6f4f9d679261687b7c0a
           CHROME_E2E_BINARY: ${{ steps.chrome.outputs.chrome-path }}
           FIREFOX_E2E_BINARY: ${{ steps.firefox.outputs.firefox-path }}
         run: npm run test:bookmark-transfer

@@ -56,6 +56,10 @@ function fixture() {
     homeReads: 0,
     treeReads: 0,
     itemReads: 0,
+    listenerAdds: 0,
+    listenerRemoves: 0,
+    removals: [],
+    sendReceipt: null,
     afterReadHome: null,
     afterSave: null,
   };
@@ -89,8 +93,13 @@ function fixture() {
         callback([structuredClone(node)]);
       },
       onRemoved: {
-        addListener: (listener) => removedListeners.add(listener),
-        removeListener: (listener) => removedListeners.delete(listener),
+        addListener(listener) {
+          state.listenerAdds++;
+          removedListeners.add(listener);
+        },
+        removeListener(listener) {
+          if (removedListeners.delete(listener)) state.listenerRemoves++;
+        },
       },
       getTree(callback) {
         state.treeReads++;
@@ -134,7 +143,13 @@ function fixture() {
         if (!node || node.children?.length) throw new Error("nonempty or missing");
         const parent = find(node.parentId);
         parent.children = parent.children.filter((child) => child.id !== id);
-        for (const listener of removedListeners) listener(id, { parentId: node.parentId, node: structuredClone(node) });
+        state.removals.push(id);
+        const emit = (eventId = id, data = node) => {
+          for (const listener of removedListeners)
+            listener(eventId, { parentId: node.parentId, node: structuredClone(data) });
+        };
+        if (state.sendReceipt) state.sendReceipt(emit, id);
+        else emit();
         callback();
       },
       removeTree(id, callback) {
@@ -469,8 +484,11 @@ test("删除浏览器来源失败时保留已保存目标，重试完成剩余�
   );
   assert.ok(find("native_folder"));
   assert.equal(Object.values(homepage().nodes).filter((node) => node.title === "大模型").length, 1);
+  assert.equal(state.listenerRemoves, 1);
   state.failRemove = false;
   await controller.recover();
+  assert.equal(state.listenerAdds, 2);
+  assert.equal(state.listenerRemoves, 2);
   assert.equal(find("native_folder"), undefined);
   assert.equal(Object.values(homepage().nodes).filter((node) => node.title === "大模型").length, 1);
 });
@@ -616,6 +634,31 @@ test("移除子节点期间来源父目录被改名时保留父目录并提示�
   assert.ok(storage.homepage_bookmark_transfer);
 });
 
+test("已删除却收到接口错误时仍核对迟到回执，归档最后一次编辑并停止重试", async () => {
+  const { controller, state, api, find, storage, options } = fixture();
+  const remove = api.bookmarks.remove;
+  state.beforeRemove = (id) => {
+    find(id).url = "https://example.invalid/last-edit";
+  };
+  state.sendReceipt = (emit) => setImmediate(emit);
+  api.bookmarks.remove = (id) => {
+    remove(id, () => {});
+    return Promise.reject(new Error("remove response lost"));
+  };
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_link", targetId: "home" }),
+    /source_changed/,
+  );
+  assert.equal(find("native_link"), undefined);
+  assert.equal(state.listenerRemoves, 1);
+  assert.equal(storage.homepage_bookmark_transfer.changedSources[0].url, "https://example.invalid/last-edit");
+  const rebuilt = createBookmarkTransfer(options);
+  await assert.rejects(rebuilt.recover(), /source_changed/);
+  const html = await rebuilt.exportRecovery();
+  assert.ok(html.includes("https://example.invalid/last-edit"));
+  assert.ok(html.includes("https://example.invalid/native"));
+});
+
 test("最近一次成功移动的独立恢复文件在普通备份关闭时仍可导出", async () => {
   const { controller, homepage, storage } = fixture();
   homepage().settings.maxBackups = 0;
@@ -685,18 +728,127 @@ test("权限中途撤销时保留未完成记录，恢复权限后可继续", as
   assert.equal(find("native_folder"), undefined);
 });
 
-test("移除大目录来源只读取一次整树，逐项核对采用直属子项", async () => {
-  const { controller, state, find } = fixture();
-  find("native_folder").children = Array.from({ length: 100 }, (_, index) => ({
+test("移回千条只绑定和解绑一次监听，从末尾逐项核对，首页保留原序", async () => {
+  const { controller, state, find, homepage, api } = fixture();
+  const children = Array.from({ length: 1000 }, (_, index) => ({
     id: `large_${index}`,
     parentId: "native_folder",
     title: `网址${index}`,
     url: `https://example.invalid/${index}`,
   }));
+  find("native_folder").children = children;
+  // 通过观察剩余库的编号读取次数，区分一次读取整树和一次遍历整树。
+  let visits = 0;
+  const readTree = api.bookmarks.getTree;
+  api.bookmarks.getTree = (callback) =>
+    readTree((tree) => {
+      tree[0].children.push({
+        get id() {
+          visits++;
+          return "other";
+        },
+      });
+      callback(tree);
+    });
   await controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" });
   assert.equal(state.treeReads, 1);
-  // 一百个网址各读一次，目录在遍历前、删除前各读一次。
-  assert.equal(state.itemReads, 102);
+  assert.equal(visits, 1);
+  assert.equal(state.itemReads, 1002);
+  assert.equal(state.listenerAdds, 1);
+  assert.equal(state.listenerRemoves, 1);
+  assert.deepEqual(state.removals, [...children.map((node) => node.id).reverse(), "native_folder"]);
+  const data = homepage();
+  const folder = Object.values(data.nodes).find((node) => node.title === "大模型");
+  assert.deepEqual(
+    folder.children.map((id) => data.nodes[id].url),
+    children.map((node) => node.url),
+  );
+});
+
+test("删除响应之后才收到回执时等待当前编号，忽略无关和重复事件", async () => {
+  const { controller, state } = fixture();
+  const confirmed = [];
+  state.beforeRemove = () => assert.equal(confirmed.length, state.removals.length);
+  state.sendReceipt = (emit, id) => {
+    emit("unrelated", null);
+    setImmediate(() => {
+      confirmed.push(id);
+      emit();
+      emit(id, null);
+    });
+  };
+  await controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" });
+  assert.deepEqual(confirmed, state.removals);
+  assert.equal(state.listenerRemoves, 1);
+});
+
+test("删除回执超时后释放监听并保留待办，重建控制器只移除剩余节点", async () => {
+  const { controller, state, storage, options, homepage } = fixture();
+  state.sendReceipt = (emit) => emit("unrelated");
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /removal_verification_unavailable/,
+  );
+  assert.equal(state.listenerRemoves, 1);
+  assert.equal(state.removals.length, 1);
+  assert.equal(state.changes, 0);
+  assert.ok(storage.homepage_bookmark_transfer.sourceRemovalStarted);
+  state.sendReceipt = null;
+  await createBookmarkTransfer(options).recover();
+  assert.equal(state.listenerRemoves, 2);
+  assert.equal(new Set(state.removals).size, 3);
+  assert.equal(state.removals.length, 3);
+  assert.equal(storage.homepage_bookmark_transfer, undefined);
+  assert.equal(Object.values(homepage().nodes).filter((node) => node.title === "大模型").length, 1);
+});
+
+test("无法解绑删除回执时不发起删除", async () => {
+  const { controller, api, state, find } = fixture();
+  delete api.bookmarks.onRemoved.removeListener;
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /removal_verification_unavailable/,
+  );
+  assert.equal(state.listenerAdds, 0);
+  assert.ok(find("native_link"));
+});
+
+test("移除子项期间新增书签时保留非空目录和待办", async () => {
+  const { controller, state, storage, find } = fixture();
+  state.beforeRemove = (id) => {
+    if (id === "native_link")
+      find("native_folder").children.push({
+        id: "added",
+        parentId: "native_folder",
+        title: "临时添加",
+        url: "https://example.invalid/new",
+      });
+  };
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /source_changed/,
+  );
+  assert.ok(find("added"));
+  assert.ok(storage.homepage_bookmark_transfer);
+  assert.equal(state.listenerRemoves, 1);
+});
+
+test("中断时移到其他目录的来源仍能在最后一次整树核验中发现", async () => {
+  const { controller, state, options, storage, find } = fixture();
+  state.failRemove = true;
+  await assert.rejects(
+    controller.move({ direction: "to_homepage", id: "native_folder", targetId: "home" }),
+    /remove failed/,
+  );
+  state.failRemove = false;
+  const [moved] = find("native_folder").children.splice(0, 1);
+  moved.parentId = "1";
+  find("1").children.push(moved);
+  await assert.rejects(createBookmarkTransfer(options).recover(), /source_changed/);
+  assert.equal(find(moved.id).parentId, "1");
+  assert.equal(state.treeReads, 1);
+  assert.equal(state.changes, 0);
+  assert.ok(storage.homepage_bookmark_transfer);
 });
 
 test("两种跨区移动通过实际存储合并入口保存位置和墓碑", async () => {

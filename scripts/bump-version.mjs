@@ -12,8 +12,7 @@ export function bumpVersion(version) {
   return [major + Math.floor(nextMinor / 10), nextMinor % 10, nextPatch % 10].join(".");
 }
 
-export async function run() {
-  const root = process.cwd();
+export async function run(root = process.cwd()) {
   // 以 package.json 为唯一输入，统一所有版本源，避免旧锁文件或清单各自递增后继续漂移。
   const entries = await Promise.all(
     files.map(async (file) => {
@@ -61,11 +60,13 @@ export async function run() {
   } catch {
     // Biome 不可用（如 CI 精简环境）时保持原样，不阻断构建
   }
-  console.log(`版本已同步：${version}`);
+  return version;
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (scriptPath && modulePath === scriptPath) {
-  run();
+  // 只有命令行入口打印版本。测试直接传工作目录并核对返回值，避免改变整个进程的工作目录。
+  const version = await run();
+  console.log(`版本已同步：${version}`);
 }

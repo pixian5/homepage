@@ -23,6 +23,31 @@
       if (!value) throw new Error(message);
     };
     const role = config.browser;
+    // 合并状态可能将删除记录放在节点表中，落盘后也可能单独存放。两种形态都必须保留旧编号的删除证据。
+    const assertTransfer = (folderId, removedIds) => {
+      const active = (node) => node && !node.deletedAt && !node.purgedAt;
+      const links = Object.values(data.nodes).filter(
+        (node) => active(node) && node.url === "https://example.invalid/new_chrome",
+      );
+      const parents = [...data.groups, ...Object.values(data.nodes).filter((node) => node.type === "folder")]
+        .filter(active)
+        .flatMap((parent) => (parent.children || parent.nodes || []).map((id) => ({ id, parentId: parent.id })));
+      const placements = parents.filter(({ id }) => id === links[0]?.id || removedIds.includes(id));
+      const missingDeletes = removedIds.filter((id) => {
+        const old = data.nodes[id] || data._syncMeta?.nodeTombstones?.[id];
+        return !old || active(old);
+      });
+      check(
+        links.length === 1 &&
+          placements.length === 1 &&
+          placements[0].parentId === folderId &&
+          placements[0].id === links[0].id &&
+          !missingDeletes.length,
+        "跨区移动归属或删除记录异常 " +
+          JSON.stringify({ role, folderId, links: links.map((node) => node.id), placements, missingDeletes }),
+      );
+      return links[0].id;
+    };
     await api.storage.local.set({
       homepage_data: config.fixture,
       homepage_sync_state: { docId: "doc_cross_isolated", status: "idle" },
@@ -163,13 +188,8 @@
       check((await engine.flushOutbox()).ok, "跨区移动离线补发失败");
       await signal("transfer_recovered");
     } else await wait("transfer_recovered");
-    await engine.pullNow("cross_transfer_final");
-    const movedUrls = Object.values(data.nodes).filter((node) => node.url === "https://example.invalid/new_chrome");
-    check(
-      movedUrls.length === 1 && data.nodes.folder_a.children.includes(movedUrls[0].id),
-      "同伴设备移动恢复后重复或归属错误",
-    );
-    check(!data.nodes.new_chrome && data._syncMeta.nodeTombstones?.new_chrome, "旧来源复活或墓碑丢失");
+    check((await engine.pullNow("cross_transfer_final")).ok, "跨区移动恢复后拉取失败");
+    const firstTransferId = assertTransfer("folder_a", ["new_chrome"]);
     checks.push("跨区离线移动中断重建后同步，唯一归属与墓碑保留");
     if (role === "firefox") {
       delete data.settings.syncDeviceSecret;
@@ -204,22 +224,20 @@
     if (role === "chrome") {
       await fetch(config.coordinatorUrl + "/offline/chrome", { method: "POST" });
       data = await storage.loadData();
-      const current = Object.values(data.nodes).find((node) => node.url === "https://example.invalid/new_chrome");
+      const current = data.nodes[firstTransferId];
       const root = (await api.bookmarks.getTree())[0].children.find((node) => !node.url && !node.unmodifiable);
       const transfer = createBookmarkTransfer({ api });
       await transfer.move({ direction: "to_browser", id: current.id, targetId: root.id });
       const exported = (await api.bookmarks.getChildren(root.id)).find((node) => node.url === current.url);
       await transfer.move({ direction: "to_homepage", id: exported.id, targetId: "folder_b" });
       data = await storage.loadData();
-      backgroundNodeId = Object.values(data.nodes).find((node) => node.url === current.url).id;
+      backgroundNodeId = assertTransfer("folder_b", ["new_chrome", firstTransferId]);
       check(!(await engine.pushNow("cross_background_offline")).ok, "关闭首页前离线推送应失败");
       checks.push("离线跨区往返保存待办，全部首页关闭后交给后台恢复");
     } else {
       await wait("background_verified");
       check((await engine.pullNow("cross_background_final")).ok, "后台恢复后同伴拉取失败");
-      const final = Object.values(data.nodes).filter((node) => node.url === "https://example.invalid/new_chrome");
-      check(final.length === 1 && data.nodes.folder_b.children.includes(final[0].id), "后台补发后同伴归属错误或重复");
-      check(!data.nodes.new_chrome && data._syncMeta.nodeTombstones?.new_chrome, "后台恢复后旧来源复活");
+      assertTransfer("folder_b", ["new_chrome", firstTransferId]);
       checks.push("全部首页关闭后后台离线补发，同伴拉取保持唯一归属与墓碑");
     }
     engine.cancelOutboxRetry();

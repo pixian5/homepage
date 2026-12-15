@@ -120,15 +120,19 @@ try {
             const remote = await httpPullState({ baseUrl: service.baseUrl, token: "test-token" });
             const { decryptSyncDocument } = await import("../src/js/sync_crypto.js");
             const document = await decryptSyncDocument(remote.doc, "synthetic-new-passphrase");
-            const link = document.nodes.find((node) => node.url === "https://example.invalid/new_chrome");
-            const finalPlacement = document.placements.find((entry) => entry.nodeId === link?.id);
+            // 同步文档保留含网址的删除记录，只统计有效节点和有效归属。
+            const links = document.nodes.filter(
+              (node) => !node.deletedAt && !node.purgedAt && node.url === "https://example.invalid/new_chrome",
+            );
+            const link = links[0];
+            const finalPlacement = document.placements.find((entry) => !entry.deletedAt && entry.nodeId === link?.id);
             if (
               document.nodes.some((node) => node.url === config.pageUrl) &&
               (browser !== "chrome" ||
                 (link?.id === report.backgroundNodeId && finalPlacement?.parentId === "folder_b"))
             ) {
               if (browser === "chrome") {
-                assert.equal(document.nodes.filter((node) => node.url === link.url).length, 1);
+                assert.equal(links.length, 1);
                 events.add("background_verified");
                 console.log("[sync] 全部首页关闭后恢复联网，后台已上传跨区移动最终归属");
               }

@@ -1481,14 +1481,29 @@
               "浏览器书签区域可见",
             );
             const homepageBookmarks = frame.contentDocument.querySelector(".homepage-bookmarks");
-            for (const button of frame.contentDocument.querySelectorAll(".toolbar .icon-btn")) {
+            // 搜索和工具栏共用顶部按钮样式，保留边界及内容尺寸以区分换行、裁切和越界。
+            for (const button of frame.contentDocument.querySelectorAll(".top-actions .icon-btn")) {
               if (!button.clientWidth) continue;
+              const rect = button.getBoundingClientRect();
               if (
                 button.scrollHeight > button.clientHeight + 1 ||
                 button.scrollWidth > button.clientWidth + 1 ||
-                button.getBoundingClientRect().right > width + 1
-              )
-                throw new Error(`宽度 ${width} 工具栏按钮文字溢出 ${button.id}`);
+                rect.left < -1 ||
+                rect.right > width + 1
+              ) {
+                const style = frame.contentWindow.getComputedStyle(button);
+                const details = {
+                  width,
+                  id: button.id,
+                  client: [button.clientWidth, button.clientHeight],
+                  scroll: [button.scrollWidth, button.scrollHeight],
+                  edges: [rect.left, rect.right],
+                  fontSize: style.fontSize,
+                  lineHeight: style.lineHeight,
+                  padding: style.padding,
+                };
+                throw new Error("顶部按钮文字溢出 " + JSON.stringify(details));
+              }
             }
             const browserBookmarks = frame.contentDocument.getElementById("browserBookmarks");
             const addGroup = frame.contentDocument.getElementById("btnAddGroup");

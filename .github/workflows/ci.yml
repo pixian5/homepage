@@ -183,4 +183,4 @@ jobs:
           $env:SKIP_BUMP = '1'
           & .\dist\build.cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test tests/bundle-firefox.test.js tests/bump-version.test.js tests/types-contract.test.js
+          node --test tests/bundle-firefox.test.js tests/bump-version.test.js tests/types-contract.test.js tests/browser-process.test.js

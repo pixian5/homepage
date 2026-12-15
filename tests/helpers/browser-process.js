@@ -1,6 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { stopSyncServer } from "./sync-server.js";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 /** 已登记待守护的子进程：收到终止信号时逐个强制收尾，防止孤儿泄漏。 */
 const guardedChildren = new Set();
@@ -66,23 +68,42 @@ function pidsInGroup(pgid) {
   }
 }
 
+// 退出事件和系统进程表更新可能有先后。仅检查本次启动的子进程，找不到才算退出。
+function windowsBrowserExited(child) {
+  if (child.exitCode !== null || child.signalCode) return true;
+  try {
+    process.kill(child.pid, 0);
+    return false;
+  } catch (error) {
+    if (error.code === "ESRCH") return true;
+    throw error;
+  }
+}
+
 /** 配合独立进程组启动浏览器，父进程重启退出后仍要清理整组，再删除临时配置。 */
 export async function stopBrowser(child) {
   if (!child?.pid) return;
   if (process.platform === "win32") {
-    if (child.exitCode !== null || child.signalCode) return;
-    // Windows（视窗系统）按本次启动的根 PID（进程编号）结束进程树，保留其它用户浏览器。
+    if (windowsBrowserExited(child)) return;
+    // 异步结束测试进程树，让事件循环持续接收退出通知，避免同步命令阻塞退出处理。
     try {
-      execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+      await execFileAsync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
         windowsHide: true,
-        stdio: "ignore",
         timeout: 15000,
       });
-    } catch {
-      // 进程树退出和系统命令返回可能交错，先等待退出事件再决定是否补发信号。
-      await delay(250);
-      if (child.exitCode !== null || child.signalCode) return;
-      await stopSyncServer(child);
+    } catch (error) {
+      if (windowsBrowserExited(child)) return;
+      console.warn("[browser] 测试进程树退出异常，重新检查子进程", { pid: child.pid, code: error.code });
+    }
+    const deadline = Date.now() + 10000;
+    let retried = false;
+    while (!windowsBrowserExited(child)) {
+      if (Date.now() >= deadline) throw new Error("测试浏览器未退出，保留临时配置，进程编号 " + child.pid);
+      if (!retried && Date.now() >= deadline - 9000) {
+        retried = true;
+        child.kill("SIGKILL");
+      }
+      await delay(50);
     }
     return;
   }

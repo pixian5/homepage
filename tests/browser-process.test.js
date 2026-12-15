@@ -6,6 +6,23 @@ import { it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stopBrowser, trackChildShutdown } from "./helpers/browser-process.js";
 
+it("停止测试浏览器后进程确已退出，重复收尾不会超时", { timeout: 30000 }, async () => {
+  // 仅启动独立的测试子进程，覆盖视窗系统主动收尾与已退出两条路径。
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: process.platform !== "win32",
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  try {
+    await once(child, "spawn");
+    await stopBrowser(child);
+    assert.throws(() => process.kill(child.pid, 0), { code: "ESRCH" });
+    await stopBrowser(child);
+  } finally {
+    if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+  }
+});
+
 it("浏览器父进程提前退出后，清理仍会结束其存活子进程", {
   skip: process.platform === "win32",
   timeout: 10000,

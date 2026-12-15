@@ -205,6 +205,11 @@
           );
           if (nativeNode(bookmark.id).querySelector(".tile-title img")) throw new Error("原生书签标题未按文本渲染");
           const previousTheme = document.documentElement.dataset.theme;
+          const contrastTile = nativeNode(bookmark.id);
+          const previousTransition = contrastTile.style.getPropertyValue("transition");
+          const previousTransitionPriority = contrastTile.style.getPropertyPriority("transition");
+          // 对比度验收读取主题最终颜色，避免无头火狐节流绘制时停在旧主题的过渡起点。
+          contrastTile.style.setProperty("transition", "none", "important");
           const luminance = (rgb) => {
             const linear = rgb.map((channel) => {
               const value = channel / 255;
@@ -216,7 +221,7 @@
             for (const theme of ["light", "dark"]) {
               let themeMetrics = null;
               document.documentElement.dataset.theme = theme;
-              // 卡片背景含主题过渡动画，等待实际绘制颜色稳定再检查对比度。
+              // 等待主题变量应用后读取最终配色，并在失败时保留完整颜色诊断。
               try {
                 await waitFor(() => {
                   const tileStyle = getComputedStyle(nativeNode(bookmark.id));
@@ -251,6 +256,9 @@
             }
           } finally {
             document.documentElement.dataset.theme = previousTheme;
+            if (previousTransition)
+              contrastTile.style.setProperty("transition", previousTransition, previousTransitionPriority);
+            else contrastTile.style.removeProperty("transition");
           }
           const longTitle = "很长的浏览器书签标题".repeat(12);
           await api.bookmarks.update(bookmark.id, { title: longTitle });

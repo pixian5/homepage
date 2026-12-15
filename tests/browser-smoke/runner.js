@@ -214,25 +214,40 @@
           };
           try {
             for (const theme of ["light", "dark"]) {
+              let themeMetrics = null;
               document.documentElement.dataset.theme = theme;
               // 卡片背景含主题过渡动画，等待实际绘制颜色稳定再检查对比度。
-              await waitFor(() => {
-                const background = getComputedStyle(nativeNode(bookmark.id))
-                  .backgroundColor.match(/[\d.]+/g)
-                  .map(Number);
-                const foreground = getComputedStyle(nativeNode(bookmark.id).querySelector(".tile-title"))
-                  .color.match(/[\d.]+/g)
-                  .map(Number);
-                const alpha = background[3] ?? 1;
-                return [0, 255].every((underlying) => {
-                  const actualBackground = background
-                    .slice(0, 3)
-                    .map((channel) => channel * alpha + underlying * (1 - alpha));
-                  const first = luminance(foreground.slice(0, 3));
-                  const second = luminance(actualBackground);
-                  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05) >= 4.5;
-                });
-              }, `原生目录 ${theme} 主题文字对比度`);
+              try {
+                await waitFor(() => {
+                  const tileStyle = getComputedStyle(nativeNode(bookmark.id));
+                  const titleStyle = getComputedStyle(nativeNode(bookmark.id).querySelector(".tile-title"));
+                  const background = tileStyle.backgroundColor.match(/[\d.]+/g).map(Number);
+                  const foreground = titleStyle.color.match(/[\d.]+/g).map(Number);
+                  const alpha = background[3] ?? 1;
+                  const contrasts = [0, 255].map((underlying) => {
+                    const actualBackground = background
+                      .slice(0, 3)
+                      .map((channel) => channel * alpha + underlying * (1 - alpha));
+                    const first = luminance(foreground.slice(0, 3));
+                    const second = luminance(actualBackground);
+                    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+                  });
+                  themeMetrics = {
+                    requestedTheme: theme,
+                    appliedTheme: document.documentElement.dataset.theme || "",
+                    tileBackground: tileStyle.backgroundColor,
+                    titleColor: titleStyle.color,
+                    alpha,
+                    contrastOnBlack: contrasts[0],
+                    contrastOnWhite: contrasts[1],
+                    transitionProperty: tileStyle.transitionProperty,
+                    transitionDuration: tileStyle.transitionDuration,
+                  };
+                  return contrasts.every((ratio) => ratio >= 4.5);
+                }, `原生目录 ${theme} 主题文字对比度`);
+              } catch (error) {
+                throw new Error(String(error.message) + "；主题颜色诊断=" + JSON.stringify(themeMetrics));
+              }
             }
           } finally {
             document.documentElement.dataset.theme = previousTheme;

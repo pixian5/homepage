@@ -737,16 +737,35 @@
         Object.assign(data.settings, { lastActiveGroupId: rootGroup.id, defaultGroupMode: "last" });
         data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
         await api.storage.local.set({ [config.storageKey]: data });
-        await waitFor(async () => {
-          const saved = await stored();
-          return (
-            saved?.nodes?.smoke_navigation_parent?.children?.includes("smoke_navigation_child") &&
-            saved?.nodes?.smoke_navigation_child?.children?.includes("smoke_navigation_match") &&
-            saved?.groups?.some(
-              (group) => group.id === rootGroup.id && group.nodes?.includes("smoke_navigation_parent"),
-            )
+        try {
+          await waitFor(async () => {
+            const saved = await stored();
+            return (
+              saved?.nodes?.smoke_navigation_parent?.children?.includes("smoke_navigation_child") &&
+              saved?.nodes?.smoke_navigation_child?.children?.includes("smoke_navigation_match") &&
+              saved?.groups?.some(
+                (group) => group.id === rootGroup.id && group.nodes?.includes("smoke_navigation_parent"),
+              )
+            );
+          }, "嵌套目录测试夹具写入扩展存储");
+        } catch (error) {
+          const savedRead = await readForDiagnostics(stored);
+          const saved = savedRead.value || null;
+          throw new Error(
+            String(error.message) +
+              "；夹具存储诊断=" +
+              JSON.stringify({
+                storageReadStatus: savedRead.status,
+                storageReadError: savedRead.error || null,
+                fixtureLastUpdated: data.lastUpdated,
+                storedLastUpdated: saved?.lastUpdated || 0,
+                expectedRootGroupId: rootGroup.id,
+                storedRootGroups: (saved?.groups || []).map((group) => ({ id: group.id, nodes: group.nodes || [] })),
+                parent: saved?.nodes?.smoke_navigation_parent || null,
+                child: saved?.nodes?.smoke_navigation_child || null,
+              }),
           );
-        }, "嵌套目录测试夹具写入扩展存储");
+        }
         // 等当前冒烟页也完成跨页面存储重载，避免两个应用实例同时读取旧夹具。
         await waitFor(
           () => document.querySelector('[data-group-id="smoke_navigation_parent"]'),

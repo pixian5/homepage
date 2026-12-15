@@ -702,6 +702,18 @@
       checks.push("右键删除与撤销落盘");
       if (localSyncWarnings.length) throw new Error(`本机操作误报另一设备：${localSyncWarnings.join("；")}`);
       {
+        // 等上一项撤销触发的串行保存队列完全稳定，避免在途旧数据覆盖新测试夹具。
+        let stableSnapshot = JSON.stringify(await stored());
+        let stableSince = Date.now();
+        await waitFor(async () => {
+          const currentSnapshot = JSON.stringify(await stored());
+          if (currentSnapshot !== stableSnapshot) {
+            stableSnapshot = currentSnapshot;
+            stableSince = Date.now();
+            return false;
+          }
+          return Date.now() - stableSince >= 400;
+        }, "嵌套目录测试夹具写入前等待保存队列稳定");
         const data = await stored();
         Object.assign(data.nodes, {
           smoke_navigation_parent: {

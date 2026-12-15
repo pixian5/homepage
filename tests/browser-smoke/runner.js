@@ -731,10 +731,27 @@
             iconType: "color",
           },
         });
-        data.groups[0].nodes.push("smoke_navigation_parent");
-        Object.assign(data.settings, { lastActiveGroupId: data.groups[0].id, defaultGroupMode: "last" });
+        const rootGroup = data.groups.find((group) => group.id === "grp_all");
+        if (!rootGroup) throw new Error("嵌套目录测试缺少全部书签根分组");
+        rootGroup.nodes.push("smoke_navigation_parent");
+        Object.assign(data.settings, { lastActiveGroupId: rootGroup.id, defaultGroupMode: "last" });
         data.lastUpdated = Math.max(Date.now(), data.lastUpdated + 1);
         await api.storage.local.set({ [config.storageKey]: data });
+        await waitFor(async () => {
+          const saved = await stored();
+          return (
+            saved?.nodes?.smoke_navigation_parent?.children?.includes("smoke_navigation_child") &&
+            saved?.nodes?.smoke_navigation_child?.children?.includes("smoke_navigation_match") &&
+            saved?.groups?.some(
+              (group) => group.id === rootGroup.id && group.nodes?.includes("smoke_navigation_parent"),
+            )
+          );
+        }, "嵌套目录测试夹具写入扩展存储");
+        // 等当前冒烟页也完成跨页面存储重载，避免两个应用实例同时读取旧夹具。
+        await waitFor(
+          () => document.querySelector('[data-group-id="smoke_navigation_parent"]'),
+          "当前冒烟页收到嵌套目录夹具",
+        );
         const nativeRoot = (await api.bookmarks.getTree())[0].children.find(
           (node) => node.folderType === "bookmarks-bar" || node.id === "toolbar_____" || node.id === "1",
         );
@@ -794,7 +811,27 @@
           localStorage.setItem("homepage_browser_view", "{}");
           await load();
           const parentSelector = '[data-group-id="smoke_navigation_parent"]';
-          await waitFor(() => node(parentSelector), "嵌套父目录显示");
+          try {
+            await waitFor(() => node(parentSelector), "嵌套父目录显示");
+          } catch (error) {
+            const savedRead = await readForDiagnostics(stored);
+            const saved = savedRead.value || null;
+            throw new Error(
+              String(error.message) +
+                "；父目录显示诊断=" +
+                JSON.stringify({
+                  pageReady: frame.contentDocument?.documentElement.dataset.homepageReady || "",
+                  sidebarClasses: frame.contentDocument?.body?.className || "",
+                  groupTabs: [...(frame.contentDocument?.querySelectorAll("#groupTabs [data-group-id]") || [])].map(
+                    (tab) => ({ id: tab.dataset.groupId, label: tab.textContent }),
+                  ),
+                  storageReadStatus: savedRead.status,
+                  storageReadError: savedRead.error || null,
+                  parent: saved?.nodes?.smoke_navigation_parent || null,
+                  rootGroups: (saved?.groups || []).map((group) => ({ id: group.id, nodes: group.nodes || [] })),
+                }),
+            );
+          }
           const parentTab = node(parentSelector);
           const parentExpand = parentTab?.parentElement?.querySelector(".bookmark-expand");
           if (!parentExpand) throw new Error("嵌套父目录展开按钮未渲染");
@@ -802,6 +839,10 @@
           await waitFor(() => node('[data-group-id="smoke_navigation_child"]'), "本程序展开嵌套目录");
           node('[data-group-id="smoke_navigation_child"]').click();
           await waitFor(() => node('#grid [data-id="smoke_navigation_match"]'), "嵌套目录显示自身内容");
+          await waitFor(
+            async () => (await stored()).settings.lastActiveGroupId === "smoke_navigation_child",
+            "选中嵌套目录状态落盘",
+          );
           await load();
           try {
             await waitFor(

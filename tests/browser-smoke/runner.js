@@ -793,16 +793,43 @@
           localStorage.setItem("homepage_open_folder", "");
           localStorage.setItem("homepage_browser_view", "{}");
           await load();
-          const parentTab = node('[data-group-id="smoke_navigation_parent"]');
-          parentTab.parentElement.querySelector(".bookmark-expand").click();
+          const parentSelector = '[data-group-id="smoke_navigation_parent"]';
+          await waitFor(() => node(parentSelector), "嵌套父目录显示");
+          const parentTab = node(parentSelector);
+          const parentExpand = parentTab?.parentElement?.querySelector(".bookmark-expand");
+          if (!parentExpand) throw new Error("嵌套父目录展开按钮未渲染");
+          parentExpand.click();
           await waitFor(() => node('[data-group-id="smoke_navigation_child"]'), "本程序展开嵌套目录");
           node('[data-group-id="smoke_navigation_child"]').click();
           await waitFor(() => node('#grid [data-id="smoke_navigation_match"]'), "嵌套目录显示自身内容");
           await load();
-          await waitFor(
-            () => node('[data-group-id="smoke_navigation_child"]') && node('#grid [data-id="smoke_navigation_match"]'),
-            "本程序展开状态和所选嵌套目录重开恢复",
-          );
+          try {
+            await waitFor(
+              () =>
+                node('[data-group-id="smoke_navigation_child"]') && node('#grid [data-id="smoke_navigation_match"]'),
+              "本程序展开状态和所选嵌套目录重开恢复",
+            );
+          } catch (error) {
+            const savedRead = await readForDiagnostics(stored);
+            const saved = savedRead.value || null;
+            throw new Error(
+              String(error.message) +
+                "；嵌套目录恢复诊断=" +
+                JSON.stringify({
+                  pageReady: frame.contentDocument?.documentElement.dataset.homepageReady || "",
+                  rememberedFolder: frame.contentWindow?.localStorage.getItem("homepage_open_folder") || "",
+                  expandedFolders: frame.contentWindow?.localStorage.getItem("homepage_expanded_folders") || "",
+                  activeGroupId: frame.contentDocument?.querySelector("#groupTabs .active")?.dataset.groupId || null,
+                  parentVisible: Boolean(node(parentSelector)),
+                  childVisible: Boolean(node('[data-group-id="smoke_navigation_child"]')),
+                  nestedItemVisible: Boolean(node('#grid [data-id="smoke_navigation_match"]')),
+                  storageReadStatus: savedRead.status,
+                  storageReadError: savedRead.error || null,
+                  rootGroupNodes: saved?.groups?.[0]?.nodes || null,
+                  lastActiveGroupId: saved?.settings?.lastActiveGroupId || null,
+                }),
+            );
+          }
           checks.push("本程序嵌套目录展开、正确导航及重开位置恢复");
           await waitFor(() => native(nativeParent.id), "原生目录加载");
           native(nativeParent.id).parentElement.querySelector(".bookmark-expand").click();

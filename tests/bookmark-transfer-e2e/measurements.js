@@ -16,7 +16,7 @@ export function measurementPlan(baseline, reverse = false) {
     ...group("standard", [100, 400, 1000], 3, 0),
     ...(baseline ? group("400-first", [400], 5, 0) : []),
     ...(baseline ? group("400-second", [400], 5, 0, [...revisions].reverse()) : []),
-    ...group("retained", [1000], 3, 10000),
+    ...group("retained", [1000], 7, 10000),
   ];
 }
 
@@ -36,10 +36,12 @@ export const timings = [
 ];
 
 // 单程原始记录先核对规模、方向、轮次，再按各自场景计算中位数，避免将两种运行顺序混在一起。
-export function summarizeMeasurements({ counts, rounds, retainedCount }, { measurements, retainedChecks }) {
+export function summarizeMeasurements({ counts, rounds, retainedCount, baseline }, { measurements, retainedChecks }) {
   const medians = [];
   if (measurements.length !== counts.length * rounds * 2) throw new Error("往返测量样本总数异常");
-  if (retainedCount && retainedChecks.length !== measurements.length + 4) throw new Error("保留书签核验阶段不完整");
+  const recoveryChecks = retainedCount && !baseline ? 4 : 0;
+  if (retainedCount && retainedChecks.length !== measurements.length + 4 + recoveryChecks)
+    throw new Error("保留书签核验阶段不完整");
   for (const count of counts) {
     for (const direction of ["to_browser", "to_homepage"]) {
       const samples = measurements.filter((item) => item.count === count && item.direction === direction);
@@ -58,7 +60,10 @@ export function summarizeMeasurements({ counts, rounds, retainedCount }, { measu
       ]) {
         const values = samples.map((sample) => sample[field]);
         if (values.some((value) => !Number.isFinite(value) || value < 0)) throw new Error("计量字段异常 " + field);
-        summary[field] = values.sort((a, b) => a - b)[Math.floor(rounds / 2)];
+        values.sort((a, b) => a - b);
+        summary[field] = values[Math.floor(rounds / 2)];
+        summary[field + "Min"] = values[0];
+        summary[field + "Max"] = values.at(-1);
       }
       medians.push(summary);
     }

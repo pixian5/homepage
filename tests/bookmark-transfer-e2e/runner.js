@@ -392,8 +392,10 @@
     );
     const originalCreate = api.bookmarks.create;
     let created = 0;
+    let createdRootId;
     api.bookmarks.create = async (details) => {
       const node = await originalCreate.call(api.bookmarks, details);
+      if (!node.url && node.title?.includes(sourceFolder.title)) createdRootId = node.id;
       if (++created === 350) throw new Error("synthetic response lost");
       return node;
     };
@@ -408,7 +410,75 @@
     check(interrupted && created === 350, "未在指定创建次数触发大目录中断");
     check((await loadData()).nodes[sourceFolder.id]?.children.length === 1000, "中断后来源缺失");
     await verifyRetained?.("create-interrupted");
-    await createBookmarkTransfer({ api }).recover();
+    const transfer = createBookmarkTransfer({ api });
+    if (!config.baseline) {
+      await progress("进度映射写入失败注入与恢复");
+      // 模拟目标编号已创建，但进度映射写入失败；重试必须通过唯一临时标记找回编号。
+      const originalSet = api.storage.local.set;
+      let progressFaultInjected = false;
+      api.storage.local.set = function (values, ...args) {
+        const hasProgress = Object.keys(values || {}).some((key) =>
+          key.startsWith("homepage_bookmark_transfer_progress_"),
+        );
+        if (!progressFaultInjected && hasProgress) {
+          progressFaultInjected = true;
+          return Promise.reject(new Error("synthetic progress write lost"));
+        }
+        return originalSet.call(this, values, ...args);
+      };
+      let progressFailure;
+      try {
+        await transfer.recover();
+      } catch (error) {
+        progressFailure = error;
+      } finally {
+        api.storage.local.set = originalSet;
+      }
+      check(
+        progressFaultInjected && progressFailure?.message === "synthetic progress write lost",
+        "进度写入故障注入未触发",
+      );
+      check((await loadData()).nodes[sourceFolder.id]?.children.length === 1000, "进度写入中断后首页来源缺失");
+      await verifyRetained?.("progress-interrupted");
+
+      await progress("目标逐项核验失败注入与恢复");
+      // 只篡改一次目标目录的读取副本，验证逐项核验失败时不会进入来源删除阶段。
+      const originalGetSubTree = api.bookmarks.getSubTree;
+      let fullRootReads = 0;
+      let validationFaultInjected = false;
+      api.bookmarks.getSubTree = async function (id, ...args) {
+        const result = await originalGetSubTree.call(this, id, ...args);
+        if (id === createdRootId && result[0]?.children?.length === 1000 && ++fullRootReads === 2) {
+          const changed = structuredClone(result);
+          changed[0].children[0].url = "https://tampered.invalid/validation-fault";
+          validationFaultInjected = true;
+          return changed;
+        }
+        return result;
+      };
+      let validationFailure;
+      try {
+        await transfer.recover();
+      } catch (error) {
+        validationFailure = error;
+      } finally {
+        api.bookmarks.getSubTree = originalGetSubTree;
+      }
+      const validationJournal = await api.storage.local.get("homepage_bookmark_transfer");
+      check(validationFaultInjected && validationFailure?.message === "target_changed", "目标逐项核验故障注入未触发");
+      check(
+        (await loadData()).nodes[sourceFolder.id]?.children.length === 1000 &&
+          !validationJournal.homepage_bookmark_transfer?.sourceRemovalStarted,
+        "目标核验失败后来源未完整保留",
+      );
+      await verifyRetained?.("validation-interrupted");
+      await transfer.recover();
+      await verifyRetained?.("progress-recovered");
+      await verifyRetained?.("validation-recovered");
+      checks.push("进度映射写入失败后唯一标记恢复", "目标逐项核验失败时保留来源并可重试");
+    } else {
+      await transfer.recover();
+    }
     const copies = (await api.bookmarks.getChildren(parent.id)).filter((node) => node.title === sourceFolder.title);
     check(copies.length === 1, "大目录恢复重复创建");
     const links = await api.bookmarks.getChildren(copies[0].id);

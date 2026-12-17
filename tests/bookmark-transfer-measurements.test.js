@@ -51,6 +51,20 @@ test("性能测量计划为两种 400 条顺序生成配对的新旧版本", () 
     reversed.slice(2, 6).map(({ baseline: revision }) => revision),
     [null, baseline, baseline, null],
   );
+  assert.deepEqual(
+    normal.filter((item) => item.scenario === "retained").map((item) => [item.baseline, item.rounds]),
+    [
+      [baseline, 7],
+      [null, 7],
+    ],
+  );
+  assert.deepEqual(
+    reversed.filter((item) => item.scenario === "retained").map((item) => [item.baseline, item.rounds]),
+    [
+      [null, 7],
+      [baseline, 7],
+    ],
+  );
 });
 
 test("性能摘要按方向复算中位数并拒绝缺失或无效样本", () => {
@@ -59,6 +73,8 @@ test("性能摘要按方向复算中位数并拒绝缺失或无效样本", () =>
   assert.equal(medians.length, 2);
   assert.equal(medians.find((item) => item.direction === "to_browser").elapsedMs, 20);
   assert.equal(medians.find((item) => item.direction === "to_homepage").elapsedMs, 21);
+  assert.equal(medians.find((item) => item.direction === "to_browser").elapsedMsMin, 10);
+  assert.equal(medians.find((item) => item.direction === "to_browser").elapsedMsMax, 30);
 
   const missingRound = makeReport();
   missingRound.measurements[2].round = 1;
@@ -79,5 +95,10 @@ test("万条保留书签场景要求每个阶段都完成逐项核验", () => {
     /保留书签核验阶段不完整/,
   );
   report.retainedChecks = Array.from({ length: report.measurements.length + 4 }, (_, index) => String(index));
+  assert.equal(
+    summarizeMeasurements({ counts: [100], rounds: 3, retainedCount: 10000, baseline: true }, report).length,
+    2,
+  );
+  report.retainedChecks = Array.from({ length: report.measurements.length + 8 }, (_, index) => String(index));
   assert.equal(summarizeMeasurements({ counts: [100], rounds: 3, retainedCount: 10000 }, report).length, 2);
 });

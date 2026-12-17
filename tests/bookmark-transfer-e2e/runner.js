@@ -448,7 +448,7 @@
       let validationFaultInjected = false;
       api.bookmarks.getSubTree = async function (id, ...args) {
         const result = await originalGetSubTree.call(this, id, ...args);
-        if (id === createdRootId && result[0]?.children?.length === 1000 && ++fullRootReads === 2) {
+        if (id === createdRootId && result[0]?.children?.length === 1000 && ++fullRootReads === 1) {
           const changed = structuredClone(result);
           changed[0].children[0].url = "https://tampered.invalid/validation-fault";
           validationFaultInjected = true;
@@ -465,7 +465,10 @@
         api.bookmarks.getSubTree = originalGetSubTree;
       }
       const validationJournal = await api.storage.local.get("homepage_bookmark_transfer");
-      check(validationFaultInjected && validationFailure?.message === "target_changed", "目标逐项核验故障注入未触发");
+      check(
+        validationFaultInjected && validationFailure?.message === "target_changed",
+        "目标逐项核验故障注入未触发 rootId=" + createdRootId + " fullRootReads=" + fullRootReads,
+      );
       check(
         (await loadData()).nodes[sourceFolder.id]?.children.length === 1000 &&
           !validationJournal.homepage_bookmark_transfer?.sourceRemovalStarted,

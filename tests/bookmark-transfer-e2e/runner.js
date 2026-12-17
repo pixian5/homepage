@@ -446,15 +446,28 @@
       const originalGetSubTree = api.bookmarks.getSubTree;
       let fullRootReads = 0;
       let validationFaultInjected = false;
-      api.bookmarks.getSubTree = async function (id, ...args) {
-        const result = await originalGetSubTree.call(this, id, ...args);
-        if (id === createdRootId && result[0]?.children?.length === 1000 && ++fullRootReads === 1) {
+      const injectValidationFault = (id, result) => {
+        if (id !== createdRootId) return result;
+        fullRootReads++;
+        // 最终目标校验读取已创建的完整目录；保留 API 原有 children 形状并只改隔离副本。
+        if (!validationFaultInjected && result?.[0]?.children?.length === 1000) {
           const changed = structuredClone(result);
           changed[0].children[0].url = "https://tampered.invalid/validation-fault";
           validationFaultInjected = true;
           return changed;
         }
         return result;
+      };
+      api.bookmarks.getSubTree = function (id, callback) {
+        // 保持 callback 与 Promise 两种扩展 API 调用方式；异步包装若直接 await callback API 会丢失结果。
+        if (typeof callback === "function") {
+          const result = originalGetSubTree.call(this, id, (tree) => callback(injectValidationFault(id, tree)));
+          return result?.then ? result.then((tree) => injectValidationFault(id, tree)) : result;
+        }
+        const result = originalGetSubTree.call(this, id);
+        return result?.then
+          ? result.then((tree) => injectValidationFault(id, tree))
+          : injectValidationFault(id, result);
       };
       let validationFailure;
       try {

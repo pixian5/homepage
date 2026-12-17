@@ -30,3 +30,6 @@ htmlcov/
 
 # 本地浏览器测试生成的临时快照
 .playwright-mcp/
+
+# 服务器浏览器测试临时打包
+.codex-server-test-*

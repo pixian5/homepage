@@ -1,3 +1,4 @@
+import { webBackupStore } from "/src/js/backup-store.js";
 import { canMoveNodeToFolder, createItemNode, markNodeDeleted, moveNodeToFolder } from "/src/js/data-utils.js";
 import { createDragManager } from "/src/js/drag-manager.js";
 import { createGridRenderer } from "/src/js/grid-renderer.js";
@@ -6,6 +7,24 @@ import { cancelOutboxRetry, initSyncEngine, pullNow, pushNow } from "/src/js/syn
 import { collectPlacementSnapshot, stampChangedPlacementClock, toSyncDocument } from "/src/js/sync_projection.js";
 
 const role = new URL(location.href).searchParams.get("role");
+const progress = (label) => {
+  if (role) parent.postMessage({ kind: "web-storage-progress", label: `${role}: ${label}` }, location.origin);
+  else window.homepageE2EProgress?.(label);
+};
+// 子页面未回复时明确失败，避免只能等待整轮测试超时。
+const bounded = async (promise, label, milliseconds = 30000) => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("等待超时 " + label)), milliseconds);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 const check = (condition, message) => {
   if (!condition) throw new Error(message);
 };
@@ -223,19 +242,42 @@ if (role) {
     const loaded = new Promise((resolve) => ready.set(name, resolve));
     element.src = `${location.pathname}?role=${name}`;
     document.body.append(element);
-    await loaded;
+    await bounded(loaded, "子页面就绪 " + name);
     return element;
   };
   const command = async (element, operation, title, now, delay = 0) => {
     const id = ++next;
     const finished = new Promise((resolve) => pending.set(id, resolve));
     element.contentWindow.postMessage({ kind: "command", id, operation, title, now, delay }, location.origin);
-    const error = await finished;
-    check(!error, `${operation}: ${error}`);
+    try {
+      const error = await bounded(finished, "子页面命令 " + operation);
+      check(!error, `${operation}: ${error}`);
+    } finally {
+      pending.delete(id);
+    }
   };
   const read = () => JSON.parse(localStorage.getItem("homepage_data"));
   const titles = () => Object.values(read().nodes).map((node) => node.title);
   try {
+    progress("独立备份清理保留引用与移除过期记录");
+    const backupFixture = defaultData();
+    const retainedBackup = createBackupSnapshot(backupFixture);
+    const expiredBackup = { ...retainedBackup, id: retainedBackup.id + "-expired" };
+    const stagedBackups = await webBackupStore.stage({ ...backupFixture, backups: [retainedBackup, expiredBackup] });
+    await webBackupStore.prune(stagedBackups.backupRefs.slice(0, 1));
+    const hydratedBackup = await webBackupStore.hydrate({
+      ...stagedBackups,
+      backupRefs: stagedBackups.backupRefs.slice(0, 1),
+    });
+    check(hydratedBackup.backups[0].id === retainedBackup.id, "清理误删保留快照");
+    let expiredMissing = false;
+    try {
+      await webBackupStore.hydrate({ ...stagedBackups, backupRefs: stagedBackups.backupRefs.slice(1) });
+    } catch (error) {
+      expiredMissing = error.message === "backup_snapshot_missing";
+    }
+    check(expiredMissing, "过期快照未删除");
+    progress("跨页面保存与删除");
     const measurements = [];
     check(typeof navigator.locks?.request === "function", "浏览器必须提供真实跨页面写锁");
     localStorage.setItem("homepage_data", JSON.stringify(defaultData()));
@@ -263,7 +305,8 @@ if (role) {
     await command(a, "load");
     await command(b, "load");
     const syncing = command(a, "sync-pause");
-    await cloudRead;
+    progress("同步合并保全并发保存");
+    await bounded(cloudRead, "模拟云端读取");
     await command(b, "add", "B-during-sync");
     await command(b, "save");
     await command(a, "sync-resume");
@@ -272,6 +315,7 @@ if (role) {
       titles().includes("B-during-sync") && titles().includes("Cloud-during-sync"),
       "云端合并覆盖另一页面已保存书签",
     );
+    progress("两页拖拽与三页并发");
     const moveFixture = defaultData();
     moveFixture.nodes = {
       drag_item: {
@@ -335,6 +379,7 @@ if (role) {
     await command(b, "move", { id: "drag_item", folder: "drag_a" }, Date.now());
     await Promise.all([command(a, "save"), command(b, "save")]);
     check(!read().nodes.drag_item, "三页删除被旧移动复活");
+    progress("离线队列恢复与关闭等待写锁页面");
     await command(c, "offline-push");
     check(JSON.parse(localStorage.getItem("homepage_sync_outbox")).length === 1, "离线队列未保留");
     await command(c, "recover");
@@ -348,7 +393,7 @@ if (role) {
       });
       const id = ++next;
       closing.contentWindow.postMessage({ kind: "command", id, operation: "save-close" }, location.origin);
-      await started;
+      await bounded(started, "关闭页面开始保存");
       closing.remove();
     });
     await command(a, "load");
@@ -356,6 +401,7 @@ if (role) {
     await command(a, "save");
     check(titles().includes("after-close") && !titles().includes("closing-unsaved"), "关闭等待写锁的页面影响后续保存");
     for (const count of [1000, 10000]) {
+      progress(`${count} 条书签直接保存`);
       const fixture = defaultData();
       for (let index = 0; index < count; index++) add(fixture, "perf-" + index);
       localStorage.setItem("homepage_data", JSON.stringify(fixture));
@@ -373,14 +419,18 @@ if (role) {
       });
       check(read().nodes[id].title === "性能保存", "大量书签修改未落盘");
     }
-    await new Promise((resolve, reject) => {
-      const stylesheet = document.createElement("link");
-      stylesheet.rel = "stylesheet";
-      stylesheet.href = "/src/styles.css";
-      stylesheet.onload = resolve;
-      stylesheet.onerror = reject;
-      document.head.append(stylesheet);
-    });
+    progress("布局宽度、密度与列数");
+    await bounded(
+      new Promise((resolve, reject) => {
+        const stylesheet = document.createElement("link");
+        stylesheet.rel = "stylesheet";
+        stylesheet.href = "/src/styles.css";
+        stylesheet.onload = resolve;
+        stylesheet.onerror = reject;
+        document.head.append(stylesheet);
+      }),
+      "布局样式加载",
+    );
     const layoutProbe = document.createElement("div");
     layoutProbe.innerHTML =
       '<div class="app"><div class="topbar"></div><div class="layout"><aside class="sidebar"></aside><main class="main"><div id="layoutProbeGrid" class="grid"></div></main></div></div>';
@@ -434,32 +484,50 @@ if (role) {
     }
     layoutProbe.remove();
     const appMeasurements = [];
-    for (const count of [1000, 10000]) {
+    const appCounts = (new URL(location.href).searchParams.get("appCounts") || "1000,10000").split(",").map(Number);
+    check(
+      appCounts.every((count) => [1000, 10000].includes(count)),
+      "整页验收规模无效",
+    );
+    for (const count of appCounts) {
+      progress(`${count} 条书签整页验收`);
       const probe = document.createElement("iframe");
       probe.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:800px;z-index:9999";
-      await new Promise((resolve, reject) => {
-        const received = (event) => {
-          if (
-            event.source !== probe.contentWindow ||
-            event.origin !== location.origin ||
-            event.data?.kind !== "app-probe"
-          )
-            return;
-          window.removeEventListener("message", received);
-          if (event.data.error) reject(new Error(event.data.error));
-          else {
-            appMeasurements.push(event.data.report);
-            check(event.data.report.reopenedAndRestored, "未通过重开和实际恢复验收");
-            resolve();
-          }
-        };
-        window.addEventListener("message", received);
-        probe.src = location.pathname.replace(/test$/, "app") + "?count=" + count;
-        document.body.append(probe);
-      });
-      probe.remove();
+      let received;
+      try {
+        await bounded(
+          new Promise((resolve, reject) => {
+            received = (event) => {
+              if (
+                event.source !== probe.contentWindow ||
+                event.origin !== location.origin ||
+                event.data?.kind !== "app-probe"
+              )
+                return;
+              try {
+                if (event.data.error) throw new Error(event.data.error);
+                check(event.data.report?.reopenedAndRestored, "未通过重开和实际恢复验收");
+                appMeasurements.push(event.data.report);
+                resolve();
+              } catch (error) {
+                // 事件回调抛错必须拒绝外层等待，否则只会出现无诊断的总超时。
+                reject(error);
+              }
+            };
+            window.addEventListener("message", received);
+            probe.src = location.pathname.replace(/test$/, "app") + "?count=" + count;
+            document.body.append(probe);
+          }),
+          `${count} 条整页重开与恢复`,
+          90000,
+        );
+      } finally {
+        if (received) window.removeEventListener("message", received);
+        probe.remove();
+      }
     }
     // 实际浏览器执行产品服务工作线程，检查资源缺失、升级等待和离线重开。
+    progress("离线缓存升级中断与安全切换");
     const pwaRoot = location.pathname.replace(/test$/, "pwa/");
     const pwaFixture = defaultData();
     Object.assign(pwaFixture.settings, { syncEnabled: false, iconFetch: false, backgroundType: "color" });
@@ -516,6 +584,7 @@ if (role) {
       await registration.unregister();
       await configurePwa({ offline: false });
     }
+    progress("独立备份配额与损坏存储保护");
     const data = await loadData();
     const beforeBackupFailure = localStorage.getItem("homepage_data");
     const beforeBackupTimestamp = data.lastUpdated;
@@ -565,7 +634,9 @@ if (role) {
         ok: true,
         measurements,
         appMeasurements,
+        appCounts,
         checks: [
+          "独立备份仅键游标清理过期记录并保留引用",
           "真实跨页面写锁",
           "交替及同时保存保全书签",
           "删除不复活",
@@ -577,8 +648,8 @@ if (role) {
           "一千及一万书签实际保存耗时与内存测量",
           "真实离线缓存升级中断与安全切换及离线重开",
           "五种容器宽度三种密度三种列数右侧边界验收",
-          "完整大库首屏搜索滚动批量删除撤销与三十份备份",
-          "千条与万条独立备份重开和实际恢复目录顺序",
+          `${appCounts.join("/")} 条整页首屏搜索滚动批量删除撤销与三十份备份`,
+          `${appCounts.join("/")} 条独立备份重开和实际恢复目录顺序`,
           "独立备份容量不足时主库回滚",
           "配额失败回滚",
           "损坏数据不覆盖",

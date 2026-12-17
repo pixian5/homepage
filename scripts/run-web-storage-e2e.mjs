@@ -32,8 +32,25 @@ for (const candidate of candidates.filter(Boolean)) {
   }
 }
 assert.ok(binary, "请用 WEB_E2E_BINARY 指定已安装的 Chrome/Chromium（浏览器），测试不会自动下载");
+// 小内存服务器可显式选择整页规模；默认仍验收千条及万条，报告保留实际范围。
+const appCounts = process.env.WEB_E2E_APP_COUNTS || "1000,10000";
+assert.ok(["1000", "10000", "1000,10000"].includes(appCounts), "WEB_E2E_APP_COUNTS 仅支持 1000、10000 或 1000,10000");
 const profile = await mkdtemp(path.join(os.tmpdir(), "homepage-web-storage-e2e-"));
 const nonce = randomUUID();
+const startedAt = Date.now();
+let lastProgress = { label: "等待页面启动", elapsedMs: 0 };
+const requestErrors = [];
+// 所有诊断和配置入口共用小体积上限，避免异常页面无限写入请求体。
+async function readJsonBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 16000) throw new Error("请求体超过 16000 字节");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
 let resolveReport;
 const report = new Promise((resolve) => {
   resolveReport = resolve;
@@ -57,10 +74,17 @@ async function releaseSource(file) {
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
+    if (url.pathname === `/${nonce}/progress` && req.method === "POST") {
+      const progress = await readJsonBody(req);
+      if (typeof progress.label !== "string" || !progress.label.trim() || progress.label.length > 400)
+        throw new Error("进度阶段标签无效");
+      lastProgress = { label: progress.label, elapsedMs: Date.now() - startedAt };
+      console.log(`[web-storage] ${lastProgress.elapsedMs}ms ${lastProgress.label}`);
+      res.end("ok");
+      return;
+    }
     if (url.pathname === `/${nonce}/pwa-config` && req.method === "POST") {
-      let body = "";
-      for await (const chunk of req) body += chunk;
-      const config = JSON.parse(body);
+      const config = await readJsonBody(req);
       pwaVersion = config.version ?? pwaVersion;
       pwaMissing = config.missing ?? pwaMissing;
       pwaOffline = config.offline ?? pwaOffline;
@@ -101,19 +125,14 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (url.pathname === `/${nonce}/report` && req.method === "POST") {
-      let body = "";
-      for await (const chunk of req) {
-        body += chunk;
-        if (body.length > 16000) throw new Error("报告过大");
-      }
-      resolveReport(JSON.parse(body));
+      resolveReport(await readJsonBody(req));
       res.end("ok");
       return;
     }
     if (url.pathname === `/${nonce}/test`) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(
-        `<!doctype html><meta charset="utf-8"><title>Homepage storage test</title><script type="module" src="/tests/web-storage-e2e/runner.js"></script>`,
+        `<!doctype html><meta charset="utf-8"><title>Homepage storage test</title><script src="/tests/web-storage-e2e/bootstrap.js"></script><script type="module" src="/tests/web-storage-e2e/runner.js"></script>`,
       );
       return;
     }
@@ -125,13 +144,16 @@ const server = createServer(async (req, res) => {
           .replace('href="styles.css"', 'href="/src/styles.css"')
           .replace('href="manifest.webmanifest"', 'href="/src/manifest.webmanifest"')
           .replace('src="js/error-bootstrap.js"', 'src="/src/js/error-bootstrap.js"')
-          .replace('src="js/app.js"', 'src="/tests/web-storage-e2e/app-probe.js"'),
+          .replace(
+            '<script type="module" src="js/app.js"></script>',
+            '<script src="/tests/web-storage-e2e/bootstrap.js"></script><script type="module" src="/tests/web-storage-e2e/app-probe.js"></script>',
+          ),
       );
       return;
     }
     if (
       req.method !== "GET" ||
-      !/^\/(src\/(js\/[^/]+\.js|styles\.css|manifest\.webmanifest|logo\.png)|tests\/web-storage-e2e\/(runner|pwa-probe|app-probe)\.js)$/.test(
+      !/^\/(src\/(js\/[^/]+\.js|styles\.css|manifest\.webmanifest|logo\.png)|tests\/web-storage-e2e\/(bootstrap|runner|pwa-probe|app-probe)\.js)$/.test(
         url.pathname,
       )
     ) {
@@ -143,8 +165,18 @@ const server = createServer(async (req, res) => {
       url.pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
     );
     res.end(await readFile(path.join(root, url.pathname.slice(1))));
-  } catch {
-    res.writeHead(500).end();
+  } catch (error) {
+    // 故障注入的预期 503 在上方直接返回；这里只记录真实请求处理异常。
+    const failure = {
+      url: req.url,
+      elapsedMs: Date.now() - startedAt,
+      error: String(error.stack || error).slice(0, 2000),
+    };
+    requestErrors.push(failure);
+    if (requestErrors.length > 5) requestErrors.shift();
+    console.error("[web-storage] 请求处理失败", JSON.stringify(failure));
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
   }
 });
 let child;
@@ -152,7 +184,7 @@ let timeout;
 let output = "";
 try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${server.address().port}/${nonce}/test`;
+  const url = `http://127.0.0.1:${server.address().port}/${nonce}/test?appCounts=${appCounts}`;
   child = spawn(
     binary,
     [
@@ -180,9 +212,19 @@ try {
   child.once("close", (code, signal) => {
     resolveReport({ ok: false, error: `浏览器在返回报告前退出（${signal ?? code}）\n${output}` });
   });
-  timeout = setTimeout(() => resolveReport({ ok: false, error: `浏览器验证超时: ${output}` }), 150000);
+  timeout = setTimeout(
+    () =>
+      resolveReport({
+        ok: false,
+        error: `浏览器验证超时；最后阶段：${lastProgress.label}（${lastProgress.elapsedMs}ms）\n${output}`,
+        lastProgress,
+        elapsedMs: Date.now() - startedAt,
+        requestErrors,
+      }),
+    150000,
+  );
   const result = await report;
-  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.ok, true, JSON.stringify({ ...result, lastProgress, requestErrors }));
   console.log(JSON.stringify({ browser: binary, ...result }, null, 2));
 } finally {
   clearTimeout(timeout);

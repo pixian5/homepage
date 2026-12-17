@@ -87,11 +87,13 @@ var HomepageBackupStore = (() => {
     try {
       await new Promise((resolve, reject) => {
         const transaction = database.transaction(storeName, "readwrite");
-        const request = transaction.objectStore(storeName).openKeyCursor();
+        const store = transaction.objectStore(storeName);
+        const request = store.openKeyCursor();
         request.onsuccess = () => {
           const cursor = request.result;
           if (!cursor) return;
-          if (!keep.has(cursor.key)) cursor.delete();
+          // 仅键游标不能调用 delete；通过同一事务的对象仓库删除，无需读取大快照。
+          if (!keep.has(cursor.key)) store.delete(cursor.primaryKey);
           cursor.continue();
         };
         transaction.oncomplete = resolve;

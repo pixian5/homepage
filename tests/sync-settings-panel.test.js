@@ -62,6 +62,7 @@ function setupPanel({
   resolveConflictImpl = async () => ({ ok: true }),
   pendingConflict = null,
   outbox = [],
+  closeModalImpl = null,
 } = {}) {
   const fields = new Map();
   const $ = (id) => {
@@ -100,6 +101,7 @@ function setupPanel({
       },
       closeModal() {
         calls.closeModal += 1;
+        if (closeModalImpl) return closeModalImpl();
       },
       runWithButtonState: async (_btn, _label, fn) => fn(),
       render() {},
@@ -199,6 +201,22 @@ describe("sync-settings-panel", () => {
     assert.equal(h.calls.closeModal, 1);
     assert.match(h.toasts.at(-1).msg, /settings\.sync\.conflict\.pending/);
     assert.equal(h.toasts.at(-1).type, "warning");
+  });
+
+  it("等待异步关闭冲突弹窗完成后再提示成功", async () => {
+    const events = [];
+    const h = setupPanel({
+      pendingConflict: { localDocId: "doc_l", remoteDocId: "doc_r" },
+      closeModalImpl: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        events.push("closed");
+      },
+    });
+    const originalToast = h.toasts;
+    h.panel.openSyncConflictModal();
+    await h.$("btnConflictRemote").click();
+    assert.deepEqual(events, ["closed"]);
+    assert.equal(originalToast.at(-1).msg, "settings.sync.conflict.done");
   });
 
   it("云端口令已更新但本地保存失败时说明恢复状态", async () => {

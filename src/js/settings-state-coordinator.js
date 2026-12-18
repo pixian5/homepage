@@ -77,10 +77,15 @@ export function createSettingsStateCoordinator() {
    * @param {Object} [options.appEventsBinder]
    */
   async function flushPendingSettingsSave({ getSettingsCtl, storageListener, appEventsBinder } = {}) {
+    // 先同步清除打开标志，再等待保存。冲突解决等异步流程会在 closeModal
+    // 返回前把同步状态写成 idle；若此时用户再次点击设置按钮，必须允许重新打开，
+    // 不能因为旧弹窗仍在等待保存而被误判为“设置已打开”。
+    const wasSettingsOpen = settingsOpen;
+    settingsOpen = false;
     clearTimer();
     const ctl = typeof getSettingsCtl === "function" ? getSettingsCtl() : null;
     const pendingSave = ctl?.saveNow;
-    if (settingsOpen && typeof pendingSave === "function" && !settingsSaving) {
+    if (wasSettingsOpen && typeof pendingSave === "function" && !settingsSaving) {
       try {
         await pendingSave();
       } catch (e) {
@@ -88,7 +93,6 @@ export function createSettingsStateCoordinator() {
       }
     }
     appEventsBinder?.resetModalPointerOrigin?.();
-    settingsOpen = false;
     settingsSaving = false;
     settingsSaveQueued = false;
     storageListener?.flushPendingReload?.();

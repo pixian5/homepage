@@ -21,6 +21,22 @@
     if (!element) throw new Error(`缺少元素：${selector}`);
     element.click();
   };
+  const waitModalClosed = async (label = "弹窗关闭") => {
+    await waitFor(
+      () => {
+        const overlay = document.getElementById("modalOverlay");
+        const modal = document.getElementById("modal");
+        return (
+          !overlay ||
+          overlay.classList.contains("hidden") ||
+          overlay.getAttribute("aria-hidden") === "true" ||
+          (!modal?.children?.length && overlay.hasAttribute("inert"))
+        );
+      },
+      label,
+      20000,
+    );
+  };
   const setField = (id, value) => {
     const element = document.getElementById(id);
     if (!element) throw new Error(`缺少字段：${id}`);
@@ -77,10 +93,15 @@
     click("#btnSyncNow");
 
     await waitFor(async () => (await syncStatus()).status === "need_setup", "冲突状态出现", 30000);
+    await waitFor(
+      () => {
+        const button = document.getElementById("btnSyncResolveConflict");
+        return !!button && !button.classList.contains("hidden");
+      },
+      "解决冲突按钮可见",
+      10000,
+    );
     const conflictBtn = document.getElementById("btnSyncResolveConflict");
-    if (!conflictBtn || conflictBtn.classList.contains("hidden")) {
-      throw new Error("冲突状态已出现，但「解决冲突」按钮仍隐藏");
-    }
     report.checks.push("冲突状态出现且解决按钮可见");
 
     const choice = config.conflictChoice || "merge";
@@ -94,6 +115,7 @@
     report.checks.push(`冲突弹窗打开（choice=${choice}）`);
     click(choiceButton);
     await waitFor(async () => (await syncStatus()).status === "idle", "冲突处理完成", 40000);
+    await waitModalClosed();
     if (choice === "merge") {
       await waitFor(async () => hasNode(await stored(), "云端独有书签"), "云端书签已合并进本地", 20000);
       await waitFor(async () => hasNode(await stored(), "本地独有书签"), "本地书签仍在", 20000);
@@ -107,6 +129,7 @@
     }
 
     // 冲突解决会关闭弹窗，重新打开设置面板再继续
+    await waitFor(() => document.documentElement.dataset.settingsOpen !== "true", "设置状态已关闭", 10000);
     click("#btnSettings");
     await waitFor(() => document.getElementById("btnSyncExportBundle"), "设置面板重新打开");
 

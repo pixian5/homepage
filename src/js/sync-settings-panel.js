@@ -47,6 +47,14 @@ var HomepageSyncSettingsPanel = (() => {
     let devicesReqSeq = 0;
     let statusReqSeq = 0;
 
+    // 冲突状态由同步引擎异步落盘，状态行刷新可能晚于状态存储写入。
+    // 在同步操作明确返回冲突时先立即显示按钮，再由完整状态刷新补齐文案，
+    // 避免用户看到 need_setup 却暂时找不到“解决冲突”。
+    function setConflictButtonVisible(visible) {
+      const resolveBtn = $("btnSyncResolveConflict");
+      if (resolveBtn) resolveBtn.classList.toggle("hidden", !visible);
+    }
+
     function openSyncConflictModal() {
       const pending = getPendingConflict();
       if (!pending) {
@@ -82,7 +90,7 @@ var HomepageSyncSettingsPanel = (() => {
           if (!res?.ok) {
             if (res?.localCommitted) {
               resolved = true;
-              closeModal();
+              await closeModal();
               toast(t("settings.sync.conflict.pending", { reason: res.reason || "push_failed" }), "warning");
               render();
               void refreshSyncStatusLine();
@@ -92,7 +100,7 @@ var HomepageSyncSettingsPanel = (() => {
             return;
           }
           resolved = true;
-          closeModal();
+          await closeModal();
           toast(t("settings.sync.conflict.done"));
           render();
           processPendingIconFetches();
@@ -108,9 +116,11 @@ var HomepageSyncSettingsPanel = (() => {
           }
         }
       };
-      $("btnConflictMerge")?.addEventListener("click", () => void run("merge"));
-      $("btnConflictLocal")?.addEventListener("click", () => void run("local"));
-      $("btnConflictRemote")?.addEventListener("click", () => void run("remote"));
+      // 返回 Promise，让自动化测试和调用方可以等待冲突处理及弹窗关闭完成。
+      // 浏览器事件系统会忽略返回值，因此不会改变普通点击行为。
+      $("btnConflictMerge")?.addEventListener("click", () => run("merge"));
+      $("btnConflictLocal")?.addEventListener("click", () => run("local"));
+      $("btnConflictRemote")?.addEventListener("click", () => run("remote"));
       $("btnConflictCancel")?.addEventListener("click", () => closeModal());
     }
 
@@ -639,6 +649,7 @@ var HomepageSyncSettingsPanel = (() => {
             await onSyncEnabledChanged(true);
             const st = getSyncStatus();
             if (st.status === "need_setup") {
+              setConflictButtonVisible(true);
               toast(t("settings.sync.state.conflict"), "warning");
             } else if (st.status === "device_retired") {
               toast(t("settings.sync.testFail", { reason: st.lastError || "device_retired" }), "error");
@@ -651,6 +662,7 @@ var HomepageSyncSettingsPanel = (() => {
           } else {
             const pull = await pullNow("manual");
             if (pull?.reason === "doc_conflict") {
+              setConflictButtonVisible(true);
               openSyncConflictModal();
               void refreshSyncStatusLine();
               return;
@@ -700,6 +712,7 @@ var HomepageSyncSettingsPanel = (() => {
             }
             const res = await pushNow("manual");
             if (res?.reason === "doc_conflict") {
+              setConflictButtonVisible(true);
               openSyncConflictModal();
             } else if (res?.reason === "sync_quota_total" || res?.reason === "payload_too_large")
               toast(

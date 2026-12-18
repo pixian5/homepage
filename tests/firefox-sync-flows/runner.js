@@ -27,10 +27,10 @@
         const overlay = document.getElementById("modalOverlay");
         const modal = document.getElementById("modal");
         return (
-          !overlay ||
-          overlay.classList.contains("hidden") ||
-          overlay.getAttribute("aria-hidden") === "true" ||
-          (!modal?.children?.length && overlay.hasAttribute("inert"))
+          overlay?.classList.contains("hidden") &&
+          overlay.getAttribute("aria-hidden") === "true" &&
+          overlay.hasAttribute("inert") &&
+          modal?.children.length === 0
         );
       },
       label,
@@ -129,7 +129,6 @@
     }
 
     // 冲突解决会关闭弹窗，重新打开设置面板再继续
-    await waitFor(() => document.documentElement.dataset.settingsOpen !== "true", "设置状态已关闭", 10000);
     click("#btnSettings");
     await waitFor(() => document.getElementById("btnSyncExportBundle"), "设置面板重新打开");
 
@@ -162,20 +161,24 @@
     // 周期同步：切到 1 分钟间隔，观察 lastPullAt 是否自动前进
     const interval = document.getElementById("settingSyncInterval");
     if (!interval) throw new Error("缺少周期同步下拉框");
-    interval.value = "1m";
-    interval.dispatchEvent(new Event("change", { bubbles: true }));
+    // 先关闭旧定时器并等待保存，再开始完整的一分钟观测。
+    // 忽略导入/保存产生的即时补拉，避免几秒钟内就误报“周期触发”。
+    setField("settingSyncInterval", "off");
+    await new Promise((resolve) => setTimeout(resolve, 3000));
     const baseline = Number((await syncStatus()).lastPullAt) || 0;
+    const intervalStartedAt = Date.now();
     setField("settingSyncInterval", "1m");
     const visibility = document.visibilityState;
     const ticked = await (async () => {
       const deadline = Date.now() + 75000;
       while (Date.now() < deadline) {
-        if ((Number((await syncStatus()).lastPullAt) || 0) > baseline) return true;
+        const lastPullAt = Number((await syncStatus()).lastPullAt) || 0;
+        if (lastPullAt > baseline && lastPullAt >= intervalStartedAt + 55000) return true;
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
       return false;
     })();
-    report.interval = { visibility, ticked, baseline };
+    report.interval = { visibility, ticked, baseline, elapsedMs: Date.now() - intervalStartedAt };
     if (visibility === "visible") {
       if (!ticked) throw new Error("周期同步未在 75 秒内触发（lastPullAt 未前进）");
       report.checks.push("周期同步（1 分钟）自动触发");

@@ -177,9 +177,16 @@ try {
   // 服务端断言：同步确实落到独立数据文件，revision 推进且节点存在
   const pulled = await httpPullState({ baseUrl, token });
   assert.equal(pulled.ok, true, `服务端拉取失败：${pulled.reason}`);
-  assert.ok(pulled.revision >= 2, `服务端 revision 未推进：${pulled.revision}`);
+  // 新临时服务的首次有效上传可能直接从空库推进到 revision=1；
+  // 验收应确认服务端确实收到数据，而不能把固定的第二次提交当成前置条件。
+  assert.ok(pulled.revision >= 1, `服务端 revision 未推进：${pulled.revision}`);
   const nodeCount = Object.keys(pulled.doc.nodes || {}).length;
-  assert.ok(nodeCount >= 1, "服务端没有收到节点");
+  assert.ok(
+    Object.values(pulled.doc.nodes || {}).some(
+      (node) => node.title === "同步界面验证书签" && node.url === "https://example.invalid/sync-ui",
+    ),
+    "服务端没有收到本轮界面创建的书签",
+  );
   const disk = JSON.parse(await readFile(stateFile, "utf8"));
   assert.equal(disk.revision, pulled.revision, "磁盘与内存 revision 不一致");
 

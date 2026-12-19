@@ -181,13 +181,25 @@ var HomepageIconManager = (() => {
       img.src = fallback;
       void resolveIconUrl(node, opts.cache).then((iconSrc) => {
         if (opts.isStale?.() || !img.isConnected) return;
-        img.src = iconSrc;
         const settings = deps.getData()?.settings;
-        if (node.url && settings?.iconFetch && !iconSrc.startsWith("data:")) {
+        if (node.url && !iconSrc.startsWith("data:")) {
           const triedCandidates = new Set([iconSrc]);
           let switching = false;
-          const tryNext = async () => {
+          const tryNext = async (reason = "load_error") => {
             if (switching || opts.isStale?.() || !img.isConnected) return;
+            // 自动抓取关闭时仍监听加载失败，但只回退占位图，不发起候选请求。
+            if (!deps.getData()?.settings?.iconFetch) {
+              console.warn("[homepage] 远程图标不可用，自动获取已关闭，回退字母头像", {
+                url: node.url,
+                reason,
+                width: img.naturalWidth,
+                height: img.naturalHeight,
+              });
+              img.onerror = null;
+              img.onload = null;
+              img.src = fallback;
+              return;
+            }
             switching = true;
             try {
               const nextIcon = await trySwitchToNextFavicon(node.url, triedCandidates);
@@ -203,20 +215,26 @@ var HomepageIconManager = (() => {
               img.onerror = null;
               img.onload = null;
               img.src = fallback;
+              console.warn("[homepage] 图标候选均不可用，回退字母头像", { url: node.url, reason });
               await markIconLoadFailed(node.url);
             } finally {
               switching = false;
             }
           };
-          img.onerror = tryNext;
+          img.onerror = () => tryNext("load_error");
           img.onload = () => {
-            if (img.naturalWidth < 16 && img.naturalHeight < 16) {
-              void tryNext();
+            if (img.naturalWidth < 16 || img.naturalHeight < 16) {
+              void tryNext("undersized_image");
             }
           };
-          // 旧缓存只有远程 URL，后台异步抓取为 dataURL 更新缓存
-          void migrateIconCacheToDataUrl(node, img, opts.isStale);
+          img.src = iconSrc;
+          if (settings?.iconFetch) {
+            // 旧缓存只有远程 URL，后台异步抓取为 dataURL 更新缓存
+            void migrateIconCacheToDataUrl(node, img, opts.isStale);
+          }
+          return;
         }
+        img.src = iconSrc;
       });
     }
 

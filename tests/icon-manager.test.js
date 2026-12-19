@@ -194,6 +194,55 @@ describe("createIconManager", () => {
     assert.ok(staleImg.src.startsWith("data:"), "占位仍正常显示");
   });
 
+  it("bindTileIcon falls back for failed or undersized remote icons when fetching is disabled", async () => {
+    const REMOTE = "https://cached.example.com/favicon.ico";
+    stubIconStorage({
+      homepage_icon_cache: {
+        "https://cached.example.com/": { url: REMOTE, ts: Date.now() },
+      },
+    });
+    const iconCache = await loadIconCache();
+    iconCache["https://cached.example.com/"] = { url: REMOTE, ts: Date.now() };
+    const siteKey = getSiteKey("https://cached.example.com/");
+    if (siteKey) delete iconCache[siteKey];
+    await saveIconCache(iconCache);
+    const { manager, data } = makeManager();
+    data.settings.iconFetch = false;
+
+    const failedImg = { src: "", isConnected: true, naturalWidth: 32, naturalHeight: 32, onload: null, onerror: null };
+    manager.bindTileIcon(failedImg, {
+      id: "n_failed_remote",
+      type: "item",
+      title: "失效站点",
+      url: "https://cached.example.com/",
+      iconType: "auto",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(failedImg.src, REMOTE);
+    await failedImg.onerror();
+    assert.ok(failedImg.src.startsWith("data:image/"), "远程加载失败后显示头像占位");
+    assert.equal(failedImg.onerror, null, "回退后清除失败监听");
+
+    const undersizedImg = {
+      src: "",
+      isConnected: true,
+      naturalWidth: 8,
+      naturalHeight: 32,
+      onload: null,
+      onerror: null,
+    };
+    manager.bindTileIcon(undersizedImg, {
+      id: "n_tiny_remote",
+      type: "item",
+      title: "小图标站点",
+      url: "https://cached.example.com/",
+      iconType: "auto",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await undersizedImg.onload();
+    assert.ok(undersizedImg.src.startsWith("data:image/"), "单一维度小于 16 像素也回退占位");
+  });
+
   it("markIconLoadFailed records attempts in the cache for url and site keys", async () => {
     stubIconStorage();
     const { manager } = makeManager();

@@ -123,8 +123,8 @@ test("上下限与窗口收缩后恢复偏好，键盘与双击可调整", async
   assert.equal(handle.attrs["aria-valuenow"], "480");
   await handle.dispatch("dblclick");
   await settle();
-  assert.equal(layout["--sidebar-width"], "180px");
-  assert.deepEqual(writes, [480, 180]);
+  assert.equal(layout["--sidebar-width"], "200px");
+  assert.deepEqual(writes, [480, 200]);
   controller.stop();
 });
 
@@ -140,7 +140,7 @@ test("异步恢复不覆盖已经发生的拖动，保存失败有反馈", async
   resolveRead({ homepage_sidebar_width: 400 });
   await ready;
   await settle();
-  assert.equal(context.layout["--sidebar-width"], "190px");
+  assert.equal(context.layout["--sidebar-width"], "210px");
   assert.equal(context.errors(), 1);
   context.controller.stop();
 });

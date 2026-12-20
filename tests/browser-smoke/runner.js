@@ -122,8 +122,11 @@
     if (reloaded) {
       await waitFor(() => tile(), "刷新后书签恢复");
       if ((await stored()).settings.language !== "zh-CN") throw new Error("刷新后语言丢失");
+      // 侧栏默认宽度可能随布局调整变化，刷新后按拖动时记录的实际宽度核对。
+      const expectedSidebarWidth = sessionStorage.getItem("smoke-sidebar-width");
+      if (!expectedSidebarWidth) throw new Error("缺少刷新前的侧栏宽度记录");
       await waitFor(
-        () => document.getElementById("sidebarResizeHandle").getAttribute("aria-valuenow") === "260",
+        () => document.getElementById("sidebarResizeHandle").getAttribute("aria-valuenow") === expectedSidebarWidth,
         "刷新后侧栏宽度恢复",
       );
       checks.push(...JSON.parse(sessionStorage.getItem("smoke-checks")), "刷新后数据与语言保留");
@@ -596,6 +599,8 @@
           async () => (await api.storage.local.get("homepage_sidebar_width")).homepage_sidebar_width === before + 80,
           "拖动宽度落盘",
         );
+        // 记录本次实际保存的宽度，供刷新后的恢复断言使用，避免把默认宽度写死。
+        sessionStorage.setItem("smoke-sidebar-width", String(before + 80));
         if (Math.abs(sidebar.getBoundingClientRect().width - before - 80) > 1)
           throw new Error("侧栏拖动未改变实际宽度");
         await waitFor(

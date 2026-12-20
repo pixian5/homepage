@@ -3,8 +3,9 @@ import { callExtensionApi, getChromeApi, storageArea } from "./shared-utils.js";
 
 var HomepageSidebarResizer = (() => {
   const widthKey = "homepage_sidebar_width";
-  const defaultWidth = 180;
-  const minimumWidth = 120;
+  // 默认宽度包含 20 像素滚动槽与 12 像素条目间距，保证条目可用宽度不小于旧版。
+  const defaultWidth = 200;
+  const minimumWidth = 132;
   const maximumWidth = 480;
 
   function createSidebarResizer({

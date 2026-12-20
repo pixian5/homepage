@@ -339,33 +339,39 @@ body {
 }
 
 .grid,
-.modal {
+.modal,
+.sidebar-navigation {
   scrollbar-gutter: stable;
   scrollbar-width: auto;
 }
 
 .grid::-webkit-scrollbar,
-.modal::-webkit-scrollbar {
+.modal::-webkit-scrollbar,
+.sidebar-navigation::-webkit-scrollbar {
   width: 20px;
   height: 20px;
 }
 .grid::-webkit-scrollbar-thumb,
-.modal::-webkit-scrollbar-thumb {
+.modal::-webkit-scrollbar-thumb,
+.sidebar-navigation::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
 }
 .grid::-webkit-scrollbar-thumb:hover,
-.modal::-webkit-scrollbar-thumb:hover {
+.modal::-webkit-scrollbar-thumb:hover,
+.sidebar-navigation::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
 }
 .grid::-webkit-scrollbar-track,
-.modal::-webkit-scrollbar-track {
+.modal::-webkit-scrollbar-track,
+.sidebar-navigation::-webkit-scrollbar-track {
   background: var(--scrollbar-track);
 }
 
 @supports (-moz-appearance: none) {
   .grid,
-  .modal {
+  .modal,
+  .sidebar-navigation {
     scrollbar-width: none;
     scrollbar-color: transparent transparent;
     scrollbar-gutter: auto;
@@ -847,8 +853,9 @@ body {
 .layout {
   position: relative;
   display: grid;
-  grid-template-columns: var(--sidebar-width, 180px) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: var(--sidebar-width, 200px) minmax(0, 1fr);
+  /* 左侧栏与右侧内容之间留出更清晰的间距，滚动条不再挤占条目宽度。 */
+  gap: 24px;
   height: calc(100% - var(--topbar-height));
 }
 
@@ -872,6 +879,8 @@ body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  /* 条目与滚动条之间留出间距，避免滚动条紧贴文字；滚动槽样式与右侧主网格一致。 */
+  padding-right: 12px;
 }
 .sidebar .group-tabs.vertical {
   overflow: visible;
@@ -889,7 +898,7 @@ body {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(var(--sidebar-width, 180px) + 10px);
+  left: calc(var(--sidebar-width, 200px) + 10px);
   width: 14px;
   transform: translateX(-50%);
   cursor: col-resize;
@@ -1155,6 +1164,16 @@ body {
 .sidebar-collapsed .add-group:not(.toggle-btn)::after {
   content: "+";
   font-size: 16px;
+}
+
+/* 收起后的图标栏保持紧凑：不预留滚动槽，也不显示滚动条。 */
+.sidebar-collapsed .sidebar-navigation {
+  padding-right: 0;
+  scrollbar-gutter: auto;
+}
+.sidebar-collapsed .sidebar-navigation::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 @media (max-width: 720px) {

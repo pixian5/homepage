@@ -1,6 +1,6 @@
 {
   "name": "newtab-extension",
-  "version": "28.0.4",
+  "version": "28.0.5",
   "private": true,
   "type": "module",
   "scripts": {

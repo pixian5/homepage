@@ -1460,7 +1460,14 @@ async function init() {
   });
   iconManager.processPendingIconFetches();
   themeMgr.loadBackground({ silent: true });
-  retryFailedIconsIfDue(data.settings);
+  void retryFailedIconsIfDue(data.settings)
+    .then((recoveredCount) => {
+      if (recoveredCount > 0) {
+        console.info(`[homepage] 定时图标重试恢复 ${recoveredCount} 项，刷新首页图标`);
+        render();
+      }
+    })
+    .catch((error) => console.warn("[homepage] 定时图标重试失败", error));
   void consumeSaveToast();
   // 缓存瘦身：首屏渲染后异步执行，不阻塞加载。
   // 清理已删书签残留的图标缓存，以及背景非 bing 时无用的壁纸缓存（实测单张 442KB）。

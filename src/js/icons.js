@@ -470,18 +470,22 @@ export async function refreshAllIcons(nodes, settings = null) {
 export async function retryFailedIconsIfDue(settings) {
   const allowThirdPartyFallback = settings?.iconThirdPartyFallback !== false;
   const retryHour = settings.iconRetryHour ?? (settings.iconRetryAtSix ? 18 : "");
-  if (retryHour === "" || retryHour === null || retryHour === undefined) return;
+  if (retryHour === "" || retryHour === null || retryHour === undefined) return 0;
   const targetHour = Number(retryHour);
-  if (!Number.isInteger(targetHour) || targetHour < 0 || targetHour > 23) return;
+  if (!Number.isInteger(targetHour) || targetHour < 0 || targetHour > 23) return 0;
   const now = new Date();
-  if (now.getHours() !== targetHour) return;
+  if (now.getHours() !== targetHour) return 0;
   const cache = await loadIconCache();
   let changed = false;
-  // 只重试失败/退避中的条目，避免网络抖动把健康缓存标 failed
-  const keys = Object.keys(cache).filter((key) => isFailedCacheEntry(cache[key]));
-  if (!keys.length) return;
+  // 只在退避期结束后重试失败条目；旧代码反而挑中退避期内的条目，导致过期失败缓存永远不重试。
+  const keys = Object.keys(cache).filter((key) => {
+    const entry = cache[key];
+    return entry?.failed && (!entry.ts || !isFailedCacheEntry(entry));
+  });
+  if (!keys.length) return 0;
   const limit = 6;
   let cursor = 0;
+  let recoveredCount = 0;
   const workers = Array.from({ length: Math.min(limit, keys.length) }, async () => {
     while (cursor < keys.length) {
       const idx = cursor++;
@@ -496,6 +500,7 @@ export async function retryFailedIconsIfDue(settings) {
         if (dataUrl) {
           cache[key] = { dataUrl, ts: Date.now() };
           recovered = true;
+          recoveredCount += 1;
           break;
         }
       }
@@ -508,6 +513,7 @@ export async function retryFailedIconsIfDue(settings) {
   });
   await Promise.all(workers);
   if (changed) await saveIconCache(cache);
+  return recoveredCount;
 }
 
 export async function clearIconCacheForUrl(oldUrl, newUrl) {

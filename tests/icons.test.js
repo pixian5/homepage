@@ -57,8 +57,15 @@ beforeEach(() => {
 });
 
 describe("icons", async () => {
-  const { getSiteKey, getFaviconCandidates, resolveIcon, clearIconCacheForUrl, compressImageFileToDataUrl } =
-    await import("../src/js/icons.js");
+  const {
+    getSiteKey,
+    getFaviconCandidates,
+    resolveIcon,
+    clearIconCacheForUrl,
+    compressImageFileToDataUrl,
+    retryFailedIconsIfDue,
+  } = await import("../src/js/icons.js");
+  const { loadIconCache, saveIconCache } = await import("../src/js/storage.js");
 
   it("getSiteKey returns empty for non-http urls", () => {
     assert.equal(getSiteKey("file:///tmp"), "");
@@ -172,5 +179,62 @@ describe("icons", async () => {
       { iconThirdPartyFallback: false },
     );
     assert.ok(remoteBlocked.startsWith("data:image/png"));
+  });
+
+  it("retries expired failed icon cache entries and returns recovered count", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalImage = globalThis.Image;
+    let fetchCount = 0;
+    globalThis.Image = undefined;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return {
+        ok: true,
+        headers: { get: () => "image/png" },
+        blob: async () =>
+          new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: "image/png" }),
+      };
+    };
+    try {
+      await saveIconCache({
+        "site:example.com": { failed: true, attempts: 5, ts: Date.now() - 8 * 24 * 60 * 60 * 1000 },
+      });
+      const recovered = await retryFailedIconsIfDue({
+        iconThirdPartyFallback: true,
+        iconRetryHour: new Date().getHours(),
+      });
+      const cache = await loadIconCache();
+      assert.ok(fetchCount > 0, "过期失败缓存应该发出新图标请求");
+      assert.equal(recovered, 1);
+      assert.ok(cache["site:example.com"].dataUrl.startsWith("data:image/png;base64,"));
+    } finally {
+      if (originalFetch === undefined) delete globalThis.fetch;
+      else globalThis.fetch = originalFetch;
+      if (originalImage === undefined) delete globalThis.Image;
+      else globalThis.Image = originalImage;
+    }
+  });
+
+  it("keeps failed icons inside their backoff window without retrying", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCount = 0;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      throw new Error("不应在退避期内请求");
+    };
+    try {
+      await saveIconCache({
+        "site:example.com": { failed: true, attempts: 1, ts: Date.now() - 60 * 1000 },
+      });
+      const recovered = await retryFailedIconsIfDue({
+        iconThirdPartyFallback: true,
+        iconRetryHour: new Date().getHours(),
+      });
+      assert.equal(recovered, 0);
+      assert.equal(fetchCount, 0);
+    } finally {
+      if (originalFetch === undefined) delete globalThis.fetch;
+      else globalThis.fetch = originalFetch;
+    }
   });
 });

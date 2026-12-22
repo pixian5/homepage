@@ -146,7 +146,7 @@ var HomepageIconManager = (() => {
      * 成功后直接更新 img.src，避免全量 render 闪烁。
      */
     async function migrateIconCacheToDataUrl(node, img, isStale = null) {
-      if (!node?.url || node.iconType !== "auto" || _migratingIcons.has(node.url)) return;
+      if (!node?.url || !["auto", "letter"].includes(node.iconType) || _migratingIcons.has(node.url)) return;
       _migratingIcons.add(node.url);
       try {
         const cache = await loadIconCache();

@@ -8,7 +8,7 @@ import {
   shouldBypassIconFailureCache,
   shouldSkipCandidate,
 } from "./icon-candidates.js";
-import { loadIconCache, saveIconCache } from "./storage.js";
+import { ICON_CACHE_ENTRY_MAX_CHARS, loadIconCache, saveIconCache } from "./storage.js";
 
 export { getFaviconCandidates, getSiteKey, isThirdPartyFaviconUrl } from "./icon-candidates.js";
 
@@ -237,8 +237,24 @@ export async function fetchAsDataUrl(url, timeoutMs = 8000) {
     const type = blobType || headerType || "image/png";
     const safeType = type.startsWith("image/") || type.includes("svg") ? type : "image/png";
     const buffer = await blob.arrayBuffer();
-    const dataUrl = bytesToDataUrl(new Uint8Array(buffer), safeType.includes("svg") ? "image/svg+xml" : safeType);
+    let dataUrl = bytesToDataUrl(new Uint8Array(buffer), safeType.includes("svg") ? "image/svg+xml" : safeType);
     if (!dataUrl) return "";
+    // 多尺寸 ICO 等图片可正常显示，却可能超过缓存上限；先压缩，不能缓存则继续下一候选。
+    if (dataUrl.length > ICON_CACHE_ENTRY_MAX_CHARS) {
+      if (typeof Image !== "undefined" && typeof FileReader !== "undefined" && typeof document !== "undefined") {
+        dataUrl = await compressImageFileToDataUrl(blob, 128, 0.85);
+      }
+      if (!dataUrl || dataUrl.length > ICON_CACHE_ENTRY_MAX_CHARS) {
+        console.info("[homepage] 图标超过缓存上限，尝试下一候选", { url, maxChars: ICON_CACHE_ENTRY_MAX_CHARS });
+        return "";
+      }
+      console.info("[homepage] 大尺寸图标已压缩，符合缓存上限", {
+        url,
+        sourceBytes: blob.size,
+        cachedChars: dataUrl.length,
+        maxChars: ICON_CACHE_ENTRY_MAX_CHARS,
+      });
+    }
     // SVG 在部分环境 probeImage 不可靠，对 svg 放宽：只要 dataURL 生成成功即接受
     if (safeType.includes("svg") || String(url).toLowerCase().includes(".svg")) {
       return dataUrl;
@@ -370,7 +386,7 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
   let recoveredCachedLegacyPlaceholder = false;
 
   // 只识别与当前节点生成头像完全相同的旧版占位缓存，不影响其他 letter 状态。
-  if (node.iconType === "letter" && settings?.iconFetch === true) {
+  if (["auto", "letter"].includes(node.iconType) && settings?.iconFetch === true) {
     const placeholder = avatarDataUrl(base, node.color || hashColor(base));
     for (const key of new Set([siteKey, cacheKey].filter(Boolean))) {
       if (cache[key]?.dataUrl === placeholder) {
@@ -382,7 +398,12 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
   }
 
   // 自动图标子路径可能曾把失效的根图标写成失败缓存，保留现有重试条件。
-  if (node.url && node.iconType !== "letter" && settings?.iconFetch && shouldBypassIconFailureCache(node.url)) {
+  if (
+    node.url &&
+    (node.iconType !== "letter" || recoveredCachedLegacyPlaceholder) &&
+    settings?.iconFetch &&
+    shouldBypassIconFailureCache(node.url)
+  ) {
     if (siteKey && cache[siteKey]?.failed) {
       delete cache[siteKey];
       cacheChanged = true;
@@ -460,14 +481,14 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
   }
 
   // 失败缓存失效后立即返回首个安全候选，让图标管理器接管加载与后续候选回退。
-  if (bypassedSubpathFailureCache) {
+  if (bypassedSubpathFailureCache || (node.url && node.iconType !== "letter" && settings?.iconFetch)) {
     const candidate = getFaviconCandidates(node.url, { allowThirdPartyFallback })[0] || "";
     if (candidate) {
       const entry = { url: candidate, ts: Date.now() };
       cache[cacheKey] = entry;
       if (siteKey) cache[siteKey] = { ...entry };
       await saveIconCache(cache);
-      console.info("[homepage] 子路径图标失败缓存已清除，重新尝试候选图标", {
+      console.info("[homepage] 自动图标无可用缓存，开始加载候选", {
         url: node.url,
         candidate,
         cacheKeys: [siteKey, cacheKey].filter(Boolean),
@@ -496,6 +517,7 @@ export async function refreshAllIcons(nodes, settings = null) {
       const finalUrl = await resolveFinalUrl(node.url);
       const candidates = getFaviconCandidates(finalUrl, { allowThirdPartyFallback });
       let done = false;
+      let successfulCandidate = "";
       for (const candidate of candidates) {
         if (!candidate) continue;
         const dataUrl = await fetchAsDataUrl(candidate);
@@ -504,6 +526,7 @@ export async function refreshAllIcons(nodes, settings = null) {
           const siteKey = getSiteKey(node.url);
           if (siteKey) cache[siteKey] = { dataUrl, ts: Date.now() };
           done = true;
+          successfulCandidate = candidate;
           break;
         }
       }
@@ -512,6 +535,19 @@ export async function refreshAllIcons(nodes, settings = null) {
         applyFailureToCache(cache, node.url, cache[node.url]);
         const siteKey = getSiteKey(node.url);
         if (siteKey) applyFailureToCache(cache, siteKey, cache[siteKey]);
+        console.warn("[homepage] 图标刷新候选全部失败", {
+          id: node.id,
+          title: node.title,
+          url: node.url,
+          candidateCount: candidates.length,
+        });
+      } else {
+        console.info("[homepage] 图标刷新并写入缓存成功", {
+          id: node.id,
+          url: node.url,
+          candidate: successfulCandidate,
+          cachedChars: cache[node.url]?.dataUrl?.length || 0,
+        });
       }
     }
   });

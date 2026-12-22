@@ -571,7 +571,7 @@ function normalizeIconCacheEntry(entry) {
  * 原样存进 storage.local 会让缓存膨胀到 MB 级（实测单条均值 9.9KB，最大 42KB）。
  * 超过上限的条目直接丢弃，渲染时回退字母头像：视觉损失很小，体积收益很大。
  */
-const ICON_CACHE_ENTRY_MAX_CHARS = 16 * 1024;
+export const ICON_CACHE_ENTRY_MAX_CHARS = 16 * 1024;
 
 export function evictIconCacheLRU(cache, maxEntries = MAX_ICON_CACHE_ENTRIES) {
   const entries = Object.entries(cache).map(([key, value]) => [key, normalizeIconCacheEntry(value)]);

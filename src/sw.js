@@ -11,7 +11,7 @@
  * 扩展环境自带打包资源，Service Worker 无意义且会干扰调试。
  */
 
-const RELEASE_VERSION = "28.0.7";
+const RELEASE_VERSION = "28.0.8";
 const CACHE_VERSION = "homepage-pwa-" + RELEASE_VERSION;
 
 /** 预缓存清单：页面外壳 + 样式 + 前端模块（与 scripts/firefox-modules.json 的 app 链路对应） */

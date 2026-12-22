@@ -259,7 +259,7 @@ export function createModalManager(options) {
         let title = ($("fieldTitle")?.value || "").trim();
         const titlePending = !title;
         if (!title) title = new URL(url).hostname;
-        let iconType = iconTypeEl.value;
+        const iconType = iconTypeEl.value;
         let iconData = "";
         let color = "";
 
@@ -282,9 +282,7 @@ export function createModalManager(options) {
         }
 
         const iconPending = iconType === "auto";
-        if (iconType === "auto") {
-          iconType = "letter";
-        }
+        // 自动图标始终保存为 auto；字母只作为渲染占位，不应成为持久类型。
 
         const state = getState();
         snapshot = deepClone(state.data);

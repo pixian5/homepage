@@ -24,7 +24,8 @@
 
 ```bash
 SKIP_BUMP=1 bash dist/build.sh
-# 原生安装需另行同意，且由用户自行退出 Safari；日常打包无需这一步。
+# 确认 Safari（苹果浏览器）未运行后，根据仓库长期授权可自动覆盖安装。
+NO_PAUSE=1 bash dist/build-macos.command --install
 ```
 
 完整流程至少检查：三端 zip、Safari App 签名、appex 注册、共享数据哈希和新标签页/新窗口接管。

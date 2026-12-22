@@ -63,6 +63,7 @@ describe("icons", async () => {
     avatarDataUrl,
     hashColor,
     resolveIcon,
+    refreshAllIcons,
     clearIconCacheForUrl,
     compressImageFileToDataUrl,
     retryFailedIconsIfDue,
@@ -113,6 +114,77 @@ describe("icons", async () => {
     assert.equal(cache[url].url, icon);
     assert.equal(cache["site:mail.google.com"].url, icon);
     assert.equal(stored.homepage_icon_cache[url].url, icon);
+  });
+
+  it("automatically retries a Gmail card when both icon cache keys are empty", async () => {
+    const url = "https://mail.google.com/mail/u/0/";
+    const node = { id: "gmail", title: "gmail", url, color: "#4dd6a8", iconType: "auto" };
+    const cache = {};
+    const icon = await resolveIcon(node, { iconFetch: true, iconThirdPartyFallback: true }, cache);
+
+    assert.equal(icon, getFaviconCandidates(url, { allowThirdPartyFallback: true })[0]);
+    assert.equal(cache[url].url, icon);
+    assert.equal(cache["site:mail.google.com"].url, icon);
+  });
+
+  it("compresses a large Gmail ICO during batch refresh so the cache keeps it", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalImage = globalThis.Image;
+    const originalFileReader = globalThis.FileReader;
+    const originalDocument = globalThis.document;
+    const compact = "data:image/webp;base64,COMPACT_GMAIL_ICON";
+    const calls = { image: 0, reader: 0, draw: 0 };
+    const bytes = new Uint8Array(27473);
+    bytes[2] = 1;
+    const blob = new Blob([bytes], { type: "image/x-icon" });
+    globalThis.fetch = async () => new Response(blob, { status: 200, headers: { "content-type": "image/x-icon" } });
+    globalThis.Image = class {
+      naturalWidth = 128;
+      naturalHeight = 128;
+      width = 128;
+      height = 128;
+      set src(_value) {
+        calls.image += 1;
+        queueMicrotask(() => this.onload?.());
+      }
+    };
+    globalThis.FileReader = class {
+      readAsDataURL(file) {
+        calls.reader += 1;
+        if (file.type === "image/x-icon") {
+          this.result = "data:image/x-icon;base64,OVERSIZE";
+          this.onload?.();
+          return;
+        }
+        void file.arrayBuffer().then((buffer) => {
+          this.result = `data:${file.type};base64,${Buffer.from(buffer).toString("base64")}`;
+          this.onload?.();
+        });
+      }
+    };
+    globalThis.document = {
+      createElement: () => ({
+        getContext: () => ({
+          drawImage: () => {
+            calls.draw += 1;
+          },
+        }),
+        toDataURL: () => compact,
+      }),
+    };
+
+    try {
+      const pageUrl = "https://mail.google.com/mail/u/0/";
+      const node = { id: "gmail", title: "gmail", url: pageUrl, color: "#4dd6a8", iconType: "auto" };
+      await refreshAllIcons([node], { iconThirdPartyFallback: true });
+      assert.equal(stored.homepage_icon_cache[pageUrl].dataUrl, compact, "压缩后的 Gmail 图标不能在缓存淘汰时消失");
+      assert.equal(stored.homepage_icon_cache["site:mail.google.com"].dataUrl, compact, "站点缓存也必须保留压缩图标");
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis.Image = originalImage;
+      globalThis.FileReader = originalFileReader;
+      globalThis.document = originalDocument;
+    }
   });
 
   it("keeps Gmail failure cache when automatic icon fetching is disabled", async () => {
@@ -180,7 +252,7 @@ describe("icons", async () => {
     assert.deepEqual(cache, { "site:mail.google.com": { dataUrl: realIcon, ts: 1 } });
   });
 
-  it("persists removal of the matching site placeholder while preserving a URL failure backoff", async () => {
+  it("retries an automatic legacy letter after removing an adjacent failure and placeholder cache", async () => {
     const url = "https://mail.google.com/mail/u/0";
     const node = { id: "gmail", title: "gmail", url, iconType: "letter" };
     const placeholder = avatarDataUrl(node.title, hashColor(node.title));
@@ -189,13 +261,12 @@ describe("icons", async () => {
 
     const icon = await resolveIcon(node, { iconFetch: true }, cache);
 
-    assert.equal(icon, placeholder, "仍在退避期的网址失败缓存继续显示字母头像");
-    assert.deepEqual(cache[url], failure, "不得清除网址失败退避记录");
-    assert.equal(cache["site:mail.google.com"], undefined, "精确匹配的站点占位图应移除");
-    assert.equal(stored.homepage_icon_cache[url].failed, true);
-    assert.equal(stored.homepage_icon_cache[url].attempts, failure.attempts);
-    assert.equal(stored.homepage_icon_cache[url].ts, failure.ts);
-    assert.equal(stored.homepage_icon_cache["site:mail.google.com"], undefined, "占位清理必须写入存储");
+    const candidate = getFaviconCandidates(url)[0];
+    assert.equal(icon, candidate, "旧自动卡片应绕过失败项开始加载 favicon");
+    assert.equal(cache[url].url, candidate);
+    assert.equal(cache["site:mail.google.com"].url, candidate);
+    assert.equal(stored.homepage_icon_cache[url].url, candidate, "候选更新必须落盘");
+    assert.equal(stored.homepage_icon_cache["site:mail.google.com"].url, candidate);
   });
 
   it("keeps legacy letter state when automatic fetching is disabled", async () => {
@@ -212,13 +283,13 @@ describe("icons", async () => {
     assert.equal(emptyCache["site:mail.google.com"].dataUrl, placeholder, "关闭自动获取时保留旧版占位缓存行为");
   });
 
-  it("keeps an ordinary letter node as a letter when automatic fetching is enabled but no placeholder cache matches", async () => {
+  it("keeps a regular letter node as fallback when its placeholder cache is absent", async () => {
     const url = "https://example.com/";
     const node = { id: "manual", title: "Manual", url, iconType: "letter" };
     const cache = {};
     const placeholder = avatarDataUrl(node.title, hashColor(node.title));
     assert.equal(await resolveIcon(node, { iconFetch: true }, cache), placeholder);
-    assert.equal(cache["site:example.com"].dataUrl, placeholder, "未命中字母占位缓存时不自动改成站点图标");
+    assert.equal(cache["site:example.com"].dataUrl, placeholder);
   });
 
   it("keeps ordinary letter nodes and their failure backoff when no placeholder cache matches", async () => {
@@ -229,6 +300,20 @@ describe("icons", async () => {
     const icon = await resolveIcon({ id: "old", title: "Old", url, iconType: "letter" }, { iconFetch: true }, cache);
     assert.ok(icon.startsWith("data:image/png"));
     assert.deepEqual(cache, before);
+  });
+
+  it("keeps an ordinary site's failure backoff while removing its exact legacy placeholder", async () => {
+    const url = "https://example.com/";
+    const node = { id: "old", title: "Old", url, iconType: "letter" };
+    const placeholder = avatarDataUrl(node.title, hashColor(node.title));
+    const failure = { failed: true, attempts: 1, ts: Date.now() };
+    const cache = { [url]: { ...failure }, "site:example.com": { dataUrl: placeholder, ts: Date.now() } };
+
+    const icon = await resolveIcon(node, { iconFetch: true }, cache);
+
+    assert.ok(icon.startsWith("data:image/png"));
+    assert.deepEqual(cache[url], failure, "非 Gmail 根网址仍尊重原有失败退避");
+    assert.equal(cache["site:example.com"], undefined, "只清理与当前节点完全匹配的本地占位图");
   });
 
   it("keeps a manually selected color avatar even when automatic fetching is enabled", async () => {

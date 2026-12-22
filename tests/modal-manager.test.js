@@ -332,6 +332,75 @@ test("openAddModal rejects unsafe remote icon URL before backup and falls back f
   assert.equal(backups, 1);
   assert.equal(openFolderId, null, "失效的 openFolderId 应清理并回退到活跃分组");
   assert.equal(stateData.groups[0].nodes.length, 1);
+  const created = Object.values(stateData.nodes).find((node) => node.type === "item");
+  assert.equal(created.iconType, "remote", "手动远程图标仍按用户选择保存");
+});
+
+test("openAddModal persists automatic icons as auto nodes instead of letter placeholders", async () => {
+  const modal = createMockElement("modal");
+  const modalOverlay = createMockElement("modalOverlay");
+  const btnSettings = createMockElement("btnSettings", "button");
+  const domElements = {
+    fieldUrl: Object.assign(createMockElement("fieldUrl", "input"), { value: "https://mail.google.com/mail/u/0/" }),
+    fieldTitle: Object.assign(createMockElement("fieldTitle", "input"), { value: "gmail" }),
+    fieldIconType: Object.assign(createMockElement("fieldIconType", "select"), { value: "auto" }),
+    iconExtra: createMockElement("iconExtra", "div"),
+    btnSave: createMockElement("btnSave", "button"),
+    btnCancel: createMockElement("btnCancel", "button"),
+  };
+  globalThis.document = {
+    getElementById: (id) => domElements[id] || null,
+    createElement: (tag) => createMockElement("", tag),
+    importNode: (node) => node,
+    createDocumentFragment: () => {
+      const children = [];
+      return { children, childNodes: children, append: (...nodes) => children.push(...nodes) };
+    },
+  };
+  globalThis.DOMParser = class {
+    parseFromString() {
+      const root = createMockElement("modal-root");
+      root.appendChild(domElements.btnSave);
+      return { getElementById: () => root };
+    }
+  };
+  const stateData = {
+    nodes: {},
+    groups: [{ id: "grp_all", name: "全部", order: -1, nodes: [] }],
+    settings: {},
+  };
+  const manager = createModalManager({
+    modalEl: modal,
+    modalOverlayEl: modalOverlay,
+    btnSettingsEl: btnSettings,
+    t: (key) => key,
+    toast: () => {},
+    getState: () => ({ data: stateData, activeGroupId: "grp_all" }),
+    setState: () => {},
+    readIconAsDataUrl: async () => "",
+    fetchTitleInBackground: () => {},
+    fetchFaviconInBackground: () => {},
+    pushBackup: () => {},
+    persistData: async () => ({ ok: true }),
+    render: () => {},
+    debugLog: () => {},
+    getContainerHelpers: () => ({
+      getFolderPlacementContainer: () => null,
+      getPlacementList: (container) => container.nodes || [],
+      setPlacementList: (container, nodes) => {
+        container.nodes = nodes;
+      },
+      touchPlacementContainer: () => {},
+      getActiveGroup: () => stateData.groups[0],
+    }),
+  });
+
+  manager.openAddModal();
+  await domElements.btnSave.click();
+
+  const created = Object.values(stateData.nodes)[0];
+  assert.equal(created.iconType, "auto");
+  assert.equal(created.iconPending, true);
 });
 
 test("openEditModal retry after failed persist updates rolled-back live node", async () => {

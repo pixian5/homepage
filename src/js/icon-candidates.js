@@ -135,9 +135,9 @@ var HomepageIconCandidates = (() => {
     const candidates = [];
     const normalizedPath = (pathname || "/").toLowerCase();
 
+    // Gmail 已下线收件箱子路径图标；直接使用服务根图标，避免生成 /mail/logo.svg 等无关候选。
     if (host === "gmail.com" || host === "mail.google.com") {
-      candidates.push("https://mail.google.com/mail/u/0/images/2/favicon.ico");
-      candidates.push("https://mail.google.com/mail/u/0/images/2/5/unreadcounticon.ico");
+      return ["https://mail.google.com/favicon.ico", "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico"];
     }
 
     if (host === "gemini.google.com") {

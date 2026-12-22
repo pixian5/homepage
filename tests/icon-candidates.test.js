@@ -48,4 +48,23 @@ describe("icon-candidates", () => {
     assert.ok(candidates.includes("https://example.com/list/favicon.ico"));
     assert.equal(getSiteKey("https://example.com/list/home"), "site:example.com");
   });
+
+  it("uses current Gmail root icons instead of removed inbox path icons", () => {
+    const candidates = getFaviconCandidates("https://mail.google.com/mail/u/0");
+    assert.equal(candidates[0], "https://mail.google.com/favicon.ico");
+    assert.ok(candidates.includes("https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico"));
+    assert.equal(
+      candidates.some((url) => url.includes("/mail/u/0/images/2/")),
+      false,
+    );
+  });
+
+  it("keeps Gmail icon candidates usable in Firefox extension context", () => {
+    setNavigator({ userAgent: "Firefox/134" });
+    global.window = { location: { protocol: "moz-extension:" } };
+
+    const candidates = getFaviconCandidates("https://mail.google.com/mail/u/0");
+
+    assert.equal(candidates[0], "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico");
+  });
 });

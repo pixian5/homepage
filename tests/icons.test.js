@@ -93,6 +93,41 @@ describe("icons", async () => {
     assert.deepEqual(getFaviconCandidates("not-a-url"), []);
   });
 
+  it("retries Gmail with a valid root icon after bypassing a failed subpath cache", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const failed = { failed: true, attempts: 5, ts: Date.now() - 8 * 24 * 60 * 60 * 1000 };
+    const cache = {
+      [url]: { ...failed },
+      "site:mail.google.com": { ...failed },
+    };
+
+    const icon = await resolveIcon(
+      { id: "gmail", title: "gmail", url, iconType: "auto" },
+      { iconFetch: true, iconThirdPartyFallback: false },
+      cache,
+    );
+
+    assert.equal(icon, "https://mail.google.com/favicon.ico");
+    assert.equal(cache[url].url, icon);
+    assert.equal(cache["site:mail.google.com"].url, icon);
+    assert.equal(stored.homepage_icon_cache[url].url, icon);
+  });
+
+  it("keeps Gmail failure cache when automatic icon fetching is disabled", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const failed = { failed: true, attempts: 1, ts: Date.now() };
+    const cache = {
+      [url]: { ...failed },
+      "site:mail.google.com": { ...failed },
+    };
+
+    const icon = await resolveIcon({ id: "gmail", title: "gmail", url, iconType: "auto" }, { iconFetch: false }, cache);
+
+    assert.ok(icon.startsWith("data:image/png"));
+    assert.deepEqual(cache[url], failed);
+    assert.deepEqual(cache["site:mail.google.com"], failed);
+  });
+
   it("getFaviconCandidates prefers own favicon for Safari/Firefox extension", () => {
     setNavigator({ userAgent: "Firefox/120" });
     global.window = { location: { protocol: "moz-extension:" } };

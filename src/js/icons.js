@@ -366,16 +366,19 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
   }
 
   let cacheChanged = false;
+  let bypassedSubpathFailureCache = false;
 
-  // 子路径站点（如 /list/ SPA）若此前把错误的 /favicon.ico 标 failed，清除失败标记以便新候选生效
-  if (node.url && shouldBypassIconFailureCache(node.url)) {
-    if (siteKey && isFailedCacheEntry(cache[siteKey])) {
+  // 子路径可能曾把失效的根图标写成失败缓存；仅在自动获取开启且非手动字母头像时重试。
+  if (node.url && node.iconType !== "letter" && settings?.iconFetch && shouldBypassIconFailureCache(node.url)) {
+    if (siteKey && cache[siteKey]?.failed) {
       delete cache[siteKey];
       cacheChanged = true;
+      bypassedSubpathFailureCache = true;
     }
-    if (cache[cacheKey] && isFailedCacheEntry(cache[cacheKey])) {
+    if (cache[cacheKey]?.failed) {
       delete cache[cacheKey];
       cacheChanged = true;
+      bypassedSubpathFailureCache = true;
     }
   }
 
@@ -422,6 +425,23 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
       await saveIconCache(cache);
     }
     return dataUrl;
+  }
+
+  // 失败缓存失效后立即返回首个安全候选，让图标管理器接管加载与后续候选回退。
+  if (bypassedSubpathFailureCache) {
+    const candidate = getFaviconCandidates(node.url, { allowThirdPartyFallback })[0] || "";
+    if (candidate) {
+      const entry = { url: candidate, ts: Date.now() };
+      cache[cacheKey] = entry;
+      if (siteKey) cache[siteKey] = { ...entry };
+      await saveIconCache(cache);
+      console.info("[homepage] 子路径图标失败缓存已清除，重新尝试候选图标", {
+        url: node.url,
+        candidate,
+        cacheKeys: [siteKey, cacheKey].filter(Boolean),
+      });
+      return candidate;
+    }
   }
 
   // 不再自动获取图标，只返回字母头像

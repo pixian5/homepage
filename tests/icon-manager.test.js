@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { createIconManager, shouldRetryFailedIcon } from "../src/js/icon-manager.js";
-import { getSiteKey } from "../src/js/icons.js";
+import { avatarDataUrl, getFaviconCandidates, getSiteKey, hashColor } from "../src/js/icons.js";
 import { loadIconCache, saveIconCache } from "../src/js/storage.js";
 
 // ---- 最小 DOM / Canvas / fetch mock（Node 测试环境无浏览器 API）----
@@ -192,6 +192,30 @@ describe("createIconManager", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.notEqual(staleImg.src, CACHED, "渲染批次过期时不得替换为缓存图标");
     assert.ok(staleImg.src.startsWith("data:"), "占位仍正常显示");
+  });
+
+  it("bindTileIcon restores a Gmail card whose site cache contains only its generated letter placeholder", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const title = "gmail";
+    const placeholder = avatarDataUrl(title, hashColor(title));
+    stubIconStorage({
+      homepage_icon_cache: {
+        [url]: { dataUrl: placeholder, ts: Date.now() },
+        "site:mail.google.com": { dataUrl: placeholder, ts: Date.now() },
+      },
+    });
+    const iconCache = await loadIconCache();
+    iconCache[url] = { dataUrl: placeholder, ts: Date.now() };
+    iconCache["site:mail.google.com"] = { dataUrl: placeholder, ts: Date.now() };
+    await saveIconCache(iconCache);
+    const { manager } = makeManager();
+    const img = { src: "", isConnected: true, naturalWidth: 32, naturalHeight: 32, onload: null, onerror: null };
+    manager.bindTileIcon(img, { id: "gmail", type: "item", title, url, iconType: "letter", iconPending: false });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const cache = await loadIconCache();
+    const expected = getFaviconCandidates(url, { allowThirdPartyFallback: true })[0];
+    assert.equal(img.src, expected, "缓存占位应替换为可由现有 img 加载/回退流程检查的站点候选");
+    assert.equal(cache["site:mail.google.com"].url, expected);
   });
 
   it("bindTileIcon falls back for failed or undersized remote icons when fetching is disabled", async () => {

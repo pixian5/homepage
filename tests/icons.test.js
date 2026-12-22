@@ -60,6 +60,8 @@ describe("icons", async () => {
   const {
     getSiteKey,
     getFaviconCandidates,
+    avatarDataUrl,
+    hashColor,
     resolveIcon,
     clearIconCacheForUrl,
     compressImageFileToDataUrl,
@@ -126,6 +128,121 @@ describe("icons", async () => {
     assert.ok(icon.startsWith("data:image/png"));
     assert.deepEqual(cache[url], failed);
     assert.deepEqual(cache["site:mail.google.com"], failed);
+  });
+
+  it("recovers the exact cached Gmail letter placeholder through the normal favicon path in Chrome and Firefox", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    for (const browser of ["Chrome/120", "Firefox/120"]) {
+      setNavigator({ userAgent: browser });
+      global.window.location.protocol = browser.startsWith("Firefox") ? "moz-extension:" : "chrome-extension:";
+      const expected = getFaviconCandidates(url, { allowThirdPartyFallback: false })[0];
+      for (const pending of [true, false, undefined]) {
+        const node = { id: "gmail", title: "gmail", url, iconType: "letter", iconPending: pending };
+        const placeholder = avatarDataUrl(node.title, hashColor(node.title));
+        const cache = {
+          [url]: { dataUrl: placeholder, ts: Date.now() },
+          "site:mail.google.com": { dataUrl: placeholder, ts: Date.now() },
+        };
+        const icon = await resolveIcon(node, { iconFetch: true, iconThirdPartyFallback: false }, cache);
+        assert.equal(icon, expected, `${browser}: pending=${pending}`);
+        assert.equal(cache[url].url, expected);
+        assert.equal(cache["site:mail.google.com"].url, expected);
+      }
+    }
+  });
+
+  it("removes only the exact local placeholder cache and preserves other real icon entries", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const node = { id: "gmail", title: "gmail", url, iconType: "letter", color: "#4dd6a8" };
+    const placeholder = avatarDataUrl(node.title, node.color);
+    const realIcon = "data:image/png;base64,REAL_GMAIL_ICON";
+    const cases = [
+      [{ [url]: { dataUrl: placeholder, ts: 1 }, "site:mail.google.com": { dataUrl: realIcon, ts: 1 } }, realIcon],
+      [{ [url]: { dataUrl: realIcon, ts: 1 }, "site:mail.google.com": { dataUrl: placeholder, ts: 1 } }, realIcon],
+    ];
+    for (const [cache, expected] of cases) {
+      assert.equal(await resolveIcon(node, { iconFetch: true, iconThirdPartyFallback: false }, cache), expected);
+      assert.equal(
+        Object.values(cache).some((entry) => entry.dataUrl === placeholder),
+        false,
+      );
+    }
+  });
+
+  it("keeps real cached Gmail images for legacy letter nodes", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const realIcon = "data:image/png;base64,REAL_GMAIL_ICON";
+    const cache = { "site:mail.google.com": { dataUrl: realIcon, ts: 1 } };
+    assert.equal(
+      await resolveIcon({ id: "gmail", title: "gmail", url, iconType: "letter" }, { iconFetch: true }, cache),
+      realIcon,
+    );
+    assert.deepEqual(cache, { "site:mail.google.com": { dataUrl: realIcon, ts: 1 } });
+  });
+
+  it("persists removal of the matching site placeholder while preserving a URL failure backoff", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const node = { id: "gmail", title: "gmail", url, iconType: "letter" };
+    const placeholder = avatarDataUrl(node.title, hashColor(node.title));
+    const failure = { failed: true, attempts: 2, ts: Date.now() };
+    const cache = { [url]: { ...failure }, "site:mail.google.com": { dataUrl: placeholder, ts: Date.now() } };
+
+    const icon = await resolveIcon(node, { iconFetch: true }, cache);
+
+    assert.equal(icon, placeholder, "仍在退避期的网址失败缓存继续显示字母头像");
+    assert.deepEqual(cache[url], failure, "不得清除网址失败退避记录");
+    assert.equal(cache["site:mail.google.com"], undefined, "精确匹配的站点占位图应移除");
+    assert.equal(stored.homepage_icon_cache[url].failed, true);
+    assert.equal(stored.homepage_icon_cache[url].attempts, failure.attempts);
+    assert.equal(stored.homepage_icon_cache[url].ts, failure.ts);
+    assert.equal(stored.homepage_icon_cache["site:mail.google.com"], undefined, "占位清理必须写入存储");
+  });
+
+  it("keeps legacy letter state when automatic fetching is disabled", async () => {
+    const url = "https://mail.google.com/mail/u/0";
+    const node = { id: "gmail", title: "gmail", url, iconType: "letter" };
+    const placeholder = avatarDataUrl(node.title, hashColor(node.title));
+    const cache = { "site:mail.google.com": { dataUrl: placeholder, ts: 1 } };
+    const before = structuredClone(cache);
+    assert.equal(await resolveIcon(node, { iconFetch: false }, cache), placeholder);
+    assert.deepEqual(cache, before);
+
+    const emptyCache = {};
+    assert.equal(await resolveIcon(node, { iconFetch: false }, emptyCache), placeholder);
+    assert.equal(emptyCache["site:mail.google.com"].dataUrl, placeholder, "关闭自动获取时保留旧版占位缓存行为");
+  });
+
+  it("keeps an ordinary letter node as a letter when automatic fetching is enabled but no placeholder cache matches", async () => {
+    const url = "https://example.com/";
+    const node = { id: "manual", title: "Manual", url, iconType: "letter" };
+    const cache = {};
+    const placeholder = avatarDataUrl(node.title, hashColor(node.title));
+    assert.equal(await resolveIcon(node, { iconFetch: true }, cache), placeholder);
+    assert.equal(cache["site:example.com"].dataUrl, placeholder, "未命中字母占位缓存时不自动改成站点图标");
+  });
+
+  it("keeps ordinary letter nodes and their failure backoff when no placeholder cache matches", async () => {
+    const url = "https://example.com/";
+    const failed = { failed: true, attempts: 1, ts: Date.now() };
+    const cache = { [url]: { ...failed }, "site:example.com": { ...failed } };
+    const before = structuredClone(cache);
+    const icon = await resolveIcon({ id: "old", title: "Old", url, iconType: "letter" }, { iconFetch: true }, cache);
+    assert.ok(icon.startsWith("data:image/png"));
+    assert.deepEqual(cache, before);
+  });
+
+  it("keeps a manually selected color avatar even when automatic fetching is enabled", async () => {
+    const node = {
+      id: "gmail",
+      title: "gmail",
+      url: "https://mail.google.com/mail/u/0",
+      iconType: "color",
+      color: "#123456",
+    };
+    const cache = { "site:mail.google.com": { url: "https://mail.google.com/favicon.ico", ts: 1 } };
+    const before = structuredClone(cache);
+    assert.equal(await resolveIcon(node, { iconFetch: true }, cache), avatarDataUrl(node.title, node.color));
+    assert.deepEqual(cache, before);
   });
 
   it("getFaviconCandidates prefers own favicon for Safari/Firefox extension", () => {

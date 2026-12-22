@@ -367,8 +367,21 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
 
   let cacheChanged = false;
   let bypassedSubpathFailureCache = false;
+  let recoveredCachedLegacyPlaceholder = false;
 
-  // 子路径可能曾把失效的根图标写成失败缓存；仅在自动获取开启且非手动字母头像时重试。
+  // 只识别与当前节点生成头像完全相同的旧版占位缓存，不影响其他 letter 状态。
+  if (node.iconType === "letter" && settings?.iconFetch === true) {
+    const placeholder = avatarDataUrl(base, node.color || hashColor(base));
+    for (const key of new Set([siteKey, cacheKey].filter(Boolean))) {
+      if (cache[key]?.dataUrl === placeholder) {
+        delete cache[key];
+        cacheChanged = true;
+        recoveredCachedLegacyPlaceholder = true;
+      }
+    }
+  }
+
+  // 自动图标子路径可能曾把失效的根图标写成失败缓存，保留现有重试条件。
   if (node.url && node.iconType !== "letter" && settings?.iconFetch && shouldBypassIconFailureCache(node.url)) {
     if (siteKey && cache[siteKey]?.failed) {
       delete cache[siteKey];
@@ -384,6 +397,7 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
 
   if (siteKey && cache[siteKey]) {
     if (isFailedCacheEntry(cache[siteKey])) {
+      if (cacheChanged) await saveIconCache(cache);
       return avatarDataUrl(base, node.color || hashColor(base));
     }
     // 优先 dataURL（瞬显，无网络请求）
@@ -402,6 +416,7 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
 
   if (cache[cacheKey]) {
     if (isFailedCacheEntry(cache[cacheKey])) {
+      if (cacheChanged) await saveIconCache(cache);
       return avatarDataUrl(base, node.color || hashColor(base));
     }
     // 优先 dataURL（瞬显，无网络请求）
@@ -419,9 +434,26 @@ export async function resolveIcon(node, settings, preloadedCache = null) {
   }
 
   if (node.iconType === "letter") {
+    if (recoveredCachedLegacyPlaceholder && node.url && settings?.iconFetch) {
+      const candidate = getFaviconCandidates(node.url, { allowThirdPartyFallback })[0] || "";
+      if (candidate) {
+        const entry = { url: candidate, ts: Date.now() };
+        cache[cacheKey] = entry;
+        if (siteKey) cache[siteKey] = { ...entry };
+        await saveIconCache(cache);
+        console.info("[homepage] 旧版自动图标字母占位已恢复为 favicon 候选", {
+          id: node.id,
+          url: node.url,
+          candidate,
+        });
+        return candidate;
+      }
+    }
     const dataUrl = avatarDataUrl(base, node.color || hashColor(base));
     if (siteKey && !cache[siteKey]) {
       cache[siteKey] = { dataUrl, ts: Date.now() };
+      await saveIconCache(cache);
+    } else if (cacheChanged) {
       await saveIconCache(cache);
     }
     return dataUrl;
